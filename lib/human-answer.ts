@@ -1,8 +1,9 @@
 import type { Bead } from "./schema";
 import type { BeadsStore } from "./store";
 import { validateHumanAnswer, type HumanBody } from "./human-validate";
-import { ACKED_KEY, REVIEW_KEY, REVIEW_BY_KEY, REVIEW_REASON_KEY, errorTag } from "./review";
+import { ACKED_KEY, REVIEW_KEY, REVIEW_BY_KEY, REVIEW_REASON_KEY, bdErrorLine } from "./review";
 import { ANSWER_CLICK_KEY, clickIdOf, markedBy } from "./answer-click";
+import { closeAnswered } from "./answer-close";
 
 export type HumanAnswerResult =
   /** `bead` is null when the answer is written and only the read after it failed. */
@@ -45,6 +46,10 @@ const done = (item: Bead, keepOpen: boolean) => item.status === "closed" || (kee
  * is not closed, and for an answer with a comment the route answers
  * answer_saved_close_failed (a bare Dismiss answers bd's own error).
  * A close that fails after the answer is saved says so (`answer_saved_close_failed`).
+ * A question that a blocks-dependency holds closes anyway: bd's refusal for a
+ * blocker alone runs the close again with --force (lib/answer-close.ts,
+ * agentwatch board age-rnjc). Each log line names bd's own words (bdErrorLine):
+ * none of these steps puts the answer text in bd's argv.
  *
  * Matches `bd human` (upstream issue #88; fork-only until that lands):
  *  - respond → the comment answering the agent's question, then close with
@@ -88,16 +93,16 @@ export async function answerHuman(store: BeadsStore, id: string, body: HumanBody
         // No close without the mark: the item stays open and the page says the answer is
         // saved; a retry then writes the comment again (the known limit above).
         if (!saved) throw e;
-        log(`human: the click mark of ${id} was not written, so it is not closed: ${errorTag(e)}`);
+        log(`human: the click mark of ${id} was not written, so it is not closed: ${bdErrorLine(e)}`);
         return { ok: false, status: 500, error: SAVED_CLOSE_FAILED_TEXT, code: ANSWER_SAVED_CLOSE_FAILED };
       }
     }
     try {
       if (opts.keepOpen && verdict.reason !== "Declined") await s.removeLabel(id, "human", opts.actor);
-      else await s.close(id, opts.actor, verdict.reason);
+      else await closeAnswered(s, id, item, opts.actor, verdict.reason, log, "human");
     } catch (e) {
       if (!saved) throw e;
-      log(`human: the close of ${id} failed after its answer was saved: ${errorTag(e)}`);
+      log(`human: the close of ${id} failed after its answer was saved: ${bdErrorLine(e)}`);
       return { ok: false, status: 500, error: SAVED_CLOSE_FAILED_TEXT, code: ANSWER_SAVED_CLOSE_FAILED };
     }
     if (item?.metadata && item.metadata[REVIEW_KEY] !== undefined) {
@@ -107,7 +112,7 @@ export async function answerHuman(store: BeadsStore, id: string, body: HumanBody
       try {
         await s.setMetadata(id, cleanup, opts.actor);
       } catch (e) {
-        log(`human: the review record of ${id} stays: ${errorTag(e)}`);
+        log(`human: the review record of ${id} stays: ${bdErrorLine(e)}`);
       }
     }
     // The answer is written and the item closed (or done): a failed read after it is no
@@ -116,7 +121,7 @@ export async function answerHuman(store: BeadsStore, id: string, body: HumanBody
     try {
       return { ok: true, bead: await s.show(id) };
     } catch (e) {
-      log(`human: the answer to ${id} is written, but the read after it failed: ${errorTag(e)}`);
+      log(`human: the answer to ${id} is written, but the read after it failed: ${bdErrorLine(e)}`);
       return { ok: true, bead: null };
     }
   });

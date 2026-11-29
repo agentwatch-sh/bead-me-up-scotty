@@ -376,18 +376,37 @@ for (const failAt of ["comment", "meta"]) {
   assert.equal(errorTag("SECRET ANSWER TEXT"), "a non-Error value");
   assert.equal(errorTag(undefined), "a non-Error value");
   // The routes' rules and their log lines live in lib/human-answer.ts and
-  // lib/review-answer.ts (age-6mk); the routes log nothing themselves.
-  for (const [route, lib] of [["human", "human-answer"], ["review", "review-answer"]]) {
-    const routeSrc = readFileSync(new URL(`../app/api/p/[projectId]/beads/[id]/${route}/route.ts`, import.meta.url), "utf8");
-    assert.ok(!routeSrc.includes("console."), `the ${route} route logs nothing itself`);
+  // lib/review-answer.ts (age-6mk), and the close of an answered question in
+  // lib/answer-close.ts (age-rnjc); the routes log nothing themselves.
+  // bd's own words (bdErrorLine) go only with a bd call whose argv holds no
+  // answer text: every step of lib/human-answer.ts that logs, and a close. A
+  // Reverse's error can come from its comment, so that line keeps errorTag.
+  for (const [route, lib] of [["human", "human-answer"], ["review", "review-answer"], [null, "answer-close"]]) {
+    if (route) {
+      const routeSrc = readFileSync(new URL(`../app/api/p/[projectId]/beads/[id]/${route}/route.ts`, import.meta.url), "utf8");
+      assert.ok(!routeSrc.includes("console."), `the ${route} route logs nothing itself`);
+    }
     const src = readFileSync(new URL(`../lib/${lib}.ts`, import.meta.url), "utf8");
     const logs = src.split("\n").filter((line) => /\blog\(`/.test(line));
-    assert.ok(logs.length > 0, route);
-    for (const line of logs) assert.match(line, /log\(`[^`]*\$\{errorTag\([^)]*\)\}`\);/, `${route}: ${line.trim()}`);
+    assert.ok(logs.length > 0, lib);
+    for (const line of logs) {
+      const tag = /errorTag/.test(line) ? "errorTag" : "bdErrorLine";
+      assert.match(line, new RegExp(`log\\(\`[^\`]*\\$\\{${tag}\\([^)]*\\)\\}\`\\);`), `${lib}: ${line.trim()}`);
+      if (/\be\.code\b/.test(line)) assert.equal(tag, "errorTag", `${lib}: a Reverse's error keeps errorTag: ${line.trim()}`);
+      if (lib === "review-answer" && tag === "bdErrorLine") assert.match(line, /the close of/, `${lib}: bd's words only for a close`);
+    }
     // The default sink passes the line on as it is.
-    assert.ok(src.includes("((line: string) => console.error(line))"), `${route}: the default log is console.error`);
+    if (route) assert.ok(src.includes("((line: string) => console.error(line))"), `${route}: the default log is console.error`);
   }
-  console.log("PASS errorTag: a log line holds the error's name and code, never its message");
+  // bdErrorLine adds bd's own words (BdError.detail) to the tag, quoted and bounded; with no detail it is errorTag.
+  const { bdErrorLine } = review;
+  const withDetail = (detail, code) => Object.assign(new BdError("SECRET ANSWER TEXT", code), { detail });
+  assert.equal(bdErrorLine(withDetail("cannot close blocked issue: x-1 is blocked by [x-2]", "c")), 'BdError (c): "cannot close blocked issue: x-1 is blocked by [x-2]"');
+  assert.equal(bdErrorLine(new BdError("SECRET ANSWER TEXT")), "BdError", "the message is never logged");
+  assert.equal(bdErrorLine(execFailure), "Error (1)");
+  assert.equal(bdErrorLine(withDetail("y".repeat(400))).length, 'BdError: ""'.length + 240);
+  assert.equal(bdErrorLine("SECRET ANSWER TEXT"), "a non-Error value");
+  console.log("PASS errorTag: a log line holds the error's name and code, never its message; bdErrorLine adds bd's own words only where the argv holds no answer");
 }
 {
   // M3: an answer from Needs You on an item that the manager already answered and closed

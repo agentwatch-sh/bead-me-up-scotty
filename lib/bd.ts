@@ -34,11 +34,29 @@ const BD_TIMEOUT_MS = Number(process.env.SCOTTY_BD_TIMEOUT_MS) > 0 ? Number(proc
 
 export class BdError extends Error {
   code?: string;
-  constructor(message: string, code?: string) {
+  /**
+   * bd's own words: the first line of what bd wrote to stderr, at most
+   * BD_DETAIL_MAX characters, with control characters as spaces. Never the exec
+   * error's own message, which quotes the argv (an answer's text). bd can quote
+   * its argv too, so a log line names it only for a call whose argv holds no
+   * answer text (lib/review.ts, bdErrorLine).
+   */
+  detail?: string;
+  constructor(message: string, code?: string, detail?: string) {
     super(message);
     this.name = "BdError";
     this.code = code;
+    if (detail) this.detail = detail;
   }
+}
+
+export const BD_DETAIL_MAX = 240;
+
+/** The first line of bd's stderr that holds text, bounded (BdError.detail). */
+export function bdDetail(stderr: string): string | undefined {
+  const line = stderr.split("\n").map((l) => l.replace(/[\u0000-\u001f\u007f]/g, " ").trim()).find((l) => l !== "");
+  if (!line) return undefined;
+  return line.length > BD_DETAIL_MAX ? `${line.slice(0, BD_DETAIL_MAX - 1)}…` : line;
 }
 
 /**
@@ -70,7 +88,7 @@ async function runBdRaw(
     const stderr = (e.stderr || "").trim();
     try {
       const parsed = JSON.parse(stderr) as { error?: string; code?: string };
-      if (parsed.error) throw new BdError(parsed.error, parsed.code);
+      if (parsed.error) throw new BdError(parsed.error, parsed.code, bdDetail(String(parsed.error)));
     } catch (parseErr) {
       if (parseErr instanceof BdError) throw parseErr;
     }
@@ -79,9 +97,10 @@ async function runBdRaw(
     // of raw text into a toast. Tag it here so the UI keys off a stable code
     // rather than string-matching in React. (gastownhall/beads#4259)
     if (/pending schema migration|BD_ALLOW_REMOTE_MIGRATE|#4259/i.test(stderr)) {
-      throw new BdError(stderr, "schema_migration_required");
+      throw new BdError(stderr, "schema_migration_required", bdDetail(stderr));
     }
-    throw new BdError(stderr || e.message || "bd command failed");
+    // With no stderr the message is the exec error's, which quotes the argv: no detail.
+    throw new BdError(stderr || e.message || "bd command failed", undefined, bdDetail(stderr));
   }
 }
 
@@ -192,13 +211,15 @@ export function createBdStore(repoPath: string): BeadsStore {
       // is text, not a flag. bd keeps the text after it as it is.
       await runBdRaw(["comment", id, "--", text], rw(actor));
     },
-    async close(id, actor, reason) {
+    async close(id, actor, reason, opts) {
       const args = ["close", id];
       // Only `bd close --reason` persists a close reason, and re-closing an
       // already-closed bead won't overwrite it — so this is the one chance
       // to record why. Args go through execFile, so prose is safe verbatim.
       const trimmed = reason?.trim();
       if (trimmed) args.push("--reason", trimmed);
+      // Only lib/answer-close.ts asks for it, after bd refused for a blocker alone.
+      if (opts?.force) args.push("--force");
       await runBdRaw(args, rw(actor));
     },
     async removeLabel(id, label, actor) {

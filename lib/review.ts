@@ -284,6 +284,21 @@ export function errorTag(err: unknown): string {
   return plain ? `${err.name} (${code})` : err.name;
 }
 
+/**
+ * errorTag, then bd's own words when the error carries them (BdError.detail:
+ * the first line of bd's stderr, bounded; never the exec error's message, which
+ * quotes the argv), so a log line says why bd refused (agentwatch board
+ * age-rnjc). bd can quote its argv, so use it only for a bd call whose argv
+ * holds no answer text: a close, a click's mark, a metadata unset, a read. A
+ * failure that a comment can cause keeps errorTag.
+ */
+export function bdErrorLine(err: unknown): string {
+  const tag = errorTag(err);
+  const detail = err instanceof Error ? (err as { detail?: unknown }).detail : undefined;
+  if (typeof detail !== "string" || detail === "") return tag;
+  return `${tag}: ${JSON.stringify(detail.length > 240 ? `${detail.slice(0, 239)}…` : detail)}`;
+}
+
 export type ReverseCode = "reverse_not_started" | "reverse_incomplete";
 
 export class ReverseError extends Error {

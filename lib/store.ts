@@ -32,7 +32,11 @@ export interface SlotSteps {
   comments(id: string): Promise<Comment[]>;
   reopen(id: string, actor: string): Promise<void>;
   addComment(id: string, text: string, actor: string): Promise<void>;
-  close(id: string, actor: string, reason?: string): Promise<void>;
+  /**
+   * `bd close`. `force` adds `--force`: only closeAnswered (lib/answer-close.ts)
+   * passes it, after bd refused the close for a live blocker alone.
+   */
+  close(id: string, actor: string, reason?: string, opts?: { force?: boolean }): Promise<void>;
   removeLabel(id: string, label: string, actor: string): Promise<void>;
   setMetadata(id: string, values: Record<string, string | number | null>, actor: string): Promise<void>;
 }

@@ -2,8 +2,9 @@ import { z } from "zod";
 import type { Bead } from "./schema";
 import type { BeadsStore, SlotSteps } from "./store";
 import { humanBodySchema, validateHumanAnswer } from "./human-validate";
-import { ACKED_KEY, REVIEW_KEY, REVIEWED_BY_KEY, REVIEWED_AT_KEY, ReverseError, errorTag, needsReview, reverseAnswer, type ReverseStore } from "./review";
+import { ACKED_KEY, REVIEW_KEY, REVIEWED_BY_KEY, REVIEWED_AT_KEY, ReverseError, bdErrorLine, errorTag, needsReview, reverseAnswer, type ReverseStore } from "./review";
 import { ANSWER_CLICK_KEY, clickIdOf } from "./answer-click";
+import { closeAnswered } from "./answer-close";
 
 export const reviewBodySchema = z.discriminatedUnion("action", [
   // `click_id`: the id of the click (lib/answer-click.ts); a retry of the same click keeps it.
@@ -27,9 +28,12 @@ export interface ReviewOptions {
 /**
  * The store that `reverseAnswer` uses, made of the slot's steps: each write ends
  * with a read of the item, as the store's own methods do, so `reverseAnswer`
- * keeps its rules; all of it runs in the one slot.
+ * keeps its rules; all of it runs in the one slot. Its close is a Needs You
+ * answer's close: a question that a blocks-dependency holds closes anyway
+ * (lib/answer-close.ts, agentwatch board age-rnjc). A failed close logs bd's
+ * own words (its argv holds no answer text); the Reverse then reports it.
  */
-function slotStore(s: SlotSteps): ReverseStore {
+function slotStore(s: SlotSteps, item: Bead, log: (line: string) => void): ReverseStore {
   return {
     get: (id) => s.get(id),
     reopen: async (id, actor) => { await s.reopen(id, actor); return s.show(id); },
@@ -37,7 +41,12 @@ function slotStore(s: SlotSteps): ReverseStore {
     setMetadata: async (id, values, actor) => { await s.setMetadata(id, values, actor); return s.show(id); },
     setStatus: async (id, status, actor, reason) => {
       if (status !== "closed") throw new Error(`a review only closes, not ${status}`);
-      await s.close(id, actor, reason);
+      try {
+        await closeAnswered(s, id, item, actor, reason ?? "", log, "review");
+      } catch (e) {
+        log(`review: the close of ${id} failed: ${bdErrorLine(e)}`);
+        throw e;
+      }
       return s.show(id);
     },
   };
@@ -79,7 +88,7 @@ export async function answerReview(store: BeadsStore, id: string, body: ReviewBo
     }
     try {
       const acked = item.metadata?.[ACKED_KEY] !== undefined && item.metadata?.[ACKED_KEY] !== null;
-      const { bead, warning } = await reverseAnswer(slotStore(s), id, verdict.comment, verdict.reason, opts.actor, acked, opts.now, mark);
+      const { bead, warning } = await reverseAnswer(slotStore(s, item, log), id, verdict.comment, verdict.reason, opts.actor, acked, opts.now, mark);
       return warning ? { ok: true, bead, warning } : { ok: true, bead };
     } catch (e) {
       if (!(e instanceof ReverseError)) throw e;

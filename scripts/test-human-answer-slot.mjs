@@ -34,6 +34,10 @@ const log = [];
 const options = [];
 let item;
 const fail = new Set();
+// bd's own refusal, as plain stderr (bd writes no JSON error without --json): a
+// command name maps to its stderr. "close" refuses only a plain close, "close --force"
+// only a forced one. The exec error's message quotes the argv, as node's does.
+const refusals = new Map();
 let now = 0;
 // A fake clock in seconds, for the comments' times: at() takes the next second.
 const iso = (s) => new Date(Date.UTC(2026, 10, 10, 12, 0, 0) + s * 1000).toISOString();
@@ -54,6 +58,11 @@ fakeExecFile[util.promisify.custom] = async (bin, args, opts) => {
   if (fail.has(call[0]) || (isMark && fail.has("mark")) || (isCleanup && fail.has("cleanup")) || (isFinalShow && fail.has("final-show"))) {
     const error = new Error("bd failed");
     error.stderr = JSON.stringify({ error: `${call[0]} refused`, code: "refused" });
+    throw error;
+  }
+  const refusal = call[0] === "close" && call.includes("--force") ? "close --force" : call[0];
+  if (refusals.has(refusal)) {
+    const error = Object.assign(new Error(`Command failed: bd ${call.join(" ")}`), { code: 1, stderr: refusals.get(refusal) });
     throw error;
   }
   const actor = opts?.env?.BEADS_ACTOR;
@@ -87,7 +96,7 @@ const store = createBdStore("/nonexistent-repo");
 
 const question = (metadata = {}, comments = []) => ({ id: "q-1", title: "Q", status: "open", issue_type: "task", priority: 2, labels: ["human", "question"], metadata, comments });
 const calls = () => log.filter(([at]) => at === "start").map(([, c]) => c);
-const reset = (metadata, comments) => { log.length = 0; options.length = 0; fail.clear(); item = question(metadata, comments); };
+const reset = (metadata, comments) => { log.length = 0; options.length = 0; fail.clear(); refusals.clear(); item = question(metadata, comments); };
 // Each answer carries the id of its click (click_id), as the page sends it; null sends none.
 const CLICK = "click-a";
 const answer = (body, keepOpen = false, clickId = CLICK) =>
@@ -314,6 +323,192 @@ assert.equal(refused.ok, false);
 assert.equal(refused.code, "not_pending");
 assert.deepEqual(calls().map((c) => c[0]), ["show", "comments"]);
 console.log("PASS one slot per review: a list made during an Accept or a Reverse runs after it; the click's mark; a retry is not pending");
+
+// ---- A blocked waiting question closes on the operator's answer (agentwatch board age-rnjc) ----
+// An agent wrote `bd dep add QUESTION TASK`: the question waits for its task, and bd
+// refuses the close. bd's refusal for that blocker alone runs the close again with
+// --force; any other refusal, and an item that is not a waiting question, fail as before.
+const { renderChoice, renderGroup, normalizeAnswers } = load("human-choices", stubs, cache);
+const { closeAnswered, isBlockedRefusal } = load("answer-close", stubs, cache);
+const { bdErrorLine } = load("review", stubs, cache);
+const BLOCKED = "cannot close blocked issue: q-1 is blocked by [t-1] (use --force to override)";
+const SECRET = "SECRET-ANSWER-TEXT";
+const lines = [];
+const answerLogged = (body, clickId = CLICK) => answerHuman(store, "q-1", clickId === null ? body : { ...body, click_id: clickId }, { actor: ACTOR, keepOpen: false, log: (line) => lines.push(line) });
+const blocked = (metadata, comments) => { reset(metadata, comments); lines.length = 0; refusals.set("close", `${BLOCKED}\n`); };
+const closes = () => calls().filter((c) => c[0] === "close");
+const noSecret = () => assert.ok(lines.every((line) => !line.includes(SECRET)), `no log line holds the answer text: ${lines.join(" | ")}`);
+const forcedLine = `human: q-1 is blocked, so its answer closes it with --force: BdError: ${JSON.stringify(BLOCKED)}`;
+const blueOption = { id: "blue", label: "Use blue", description: "Blue.", recommended: true };
+const greenOption = { id: "green", label: "Use green", description: "Green.", recommended: false };
+const CHOICES = { "scotty.choices": { version: 1, options: [blueOption, greenOption] } };
+const QUESTIONS = { "scotty.choices": { version: 2, questions: [{ id: "q1", question: "Theme?", header: "Theme", options: [blueOption, greenOption] }, { id: "q2", question: "Font?", header: "Font", options: [blueOption, greenOption] }] } };
+const groupAnswers = [
+  { id: "q1", question: "Theme?", header: "Theme", multiSelect: false, action: "responded", choices: null, text: `${SECRET} theme` },
+  { id: "q2", question: "Font?", header: "Font", multiSelect: false, action: "responded", choices: [{ version: 1, ...greenOption }], text: null },
+];
+const blueChoice = { version: 1, ...blueOption };
+const CASES = [
+  ["a whole answer", {}, { action: "respond", text: `${SECRET} use blue` }, "Responded"],
+  ["a choice", CHOICES, { action: "respond", choice: blueChoice, text: renderChoice(blueChoice) }, "Responded"],
+  ["a choice with a comment", CHOICES, { action: "respond", choice: blueChoice, note: SECRET, text: renderChoice(blueChoice, SECRET) }, "Responded"],
+  ["a group", QUESTIONS, { action: "respond", answers: groupAnswers, text: renderGroup(normalizeAnswers(groupAnswers)) }, "Responded"],
+  ["a bare Dismiss", {}, { action: "dismiss" }, "Dismissed"],
+  ["a Dismiss with a comment", {}, { action: "dismiss", text: SECRET }, "Dismissed"],
+  ["a Decline", {}, { action: "decline", text: SECRET }, "Declined"],
+];
+for (const [name, metadata, body, reason] of CASES) {
+  blocked(metadata);
+  result = await answerLogged(body);
+  assert.equal(result.ok, true, `${name}: ${JSON.stringify(result)}`);
+  assert.equal(result.bead.status, "closed", name);
+  assert.equal(item.close_reason, reason, name);
+  assert.equal(item.metadata["scotty.answer_click"], CLICK, `${name}: the click's mark is written, as before`);
+  const close = ["close", "q-1", "--reason", reason];
+  assert.deepEqual(calls().slice(-3), [close, [...close, "--force"], ["show", "q-1", "--json"]], `${name}: a plain close, then the forced close, then the read`);
+  assert.equal(closes().length, 2, name);
+  assert.deepEqual(lines, [forcedLine], `${name}: the log says the close was forced, with bd's own words`);
+  noSecret();
+}
+// The comment is written once: the forced close needs no second comment, and the click's
+// mark comes before the close, as before.
+blocked();
+await answerLogged({ action: "respond", text: SECRET });
+assert.deepEqual(calls().map((c) => c[0]), ["show", "comment", "update", "close", "close", "show"]);
+assert.equal(mine().length, 1);
+// A page with no click id (an older build): no mark, and the blocked question still closes.
+blocked();
+result = await answerLogged({ action: "respond", text: SECRET }, null);
+assert.equal(result.ok, true);
+assert.deepEqual(calls().map((c) => c[0]), ["show", "comment", "close", "close", "show"]);
+// The forced close fails too: the answer is saved, and the log names bd's words of the forced close.
+blocked();
+refusals.set("close --force", "Error closing q-1: database is locked\nmore detail\n");
+result = await answerLogged({ action: "respond", text: SECRET });
+assert.deepEqual({ ...result }, { ok: false, status: 500, code: "answer_saved_close_failed", error: "Your answer is saved; closing failed: try again." });
+assert.equal(item.status, "open");
+assert.deepEqual(lines, [forcedLine, 'human: the close of q-1 failed after its answer was saved: BdError: "Error closing q-1: database is locked"'], "the first line of bd's stderr");
+noSecret();
+// A retry of the same click: the mark is its own, so it only closes, forced again; one comment.
+refusals.delete("close --force");
+lines.length = 0;
+log.length = 0;
+result = await answerLogged({ action: "respond", text: SECRET });
+assert.equal(result.ok, true);
+assert.deepEqual(calls().map((c) => c[0]), ["show", "close", "close", "show"]);
+assert.equal(mine().length, 1, "one answer comment after the failed close and the retry");
+assert.deepEqual(lines, [forcedLine]);
+// A closed question is still stale: no close, no --force.
+log.length = 0;
+assert.equal((await answerLogged({ action: "respond", text: SECRET })).code, "stale_question");
+assert.deepEqual(calls().map((c) => c[0]), ["show"]);
+console.log("PASS blocked question: an answer closes it with --force after bd's blocked refusal (whole, choice, group, Dismiss, Decline, retry); the log names bd's words, never the answer");
+
+// Every other refusal keeps today's failure: one plain close, no --force, and the log names bd's words.
+const OTHER = [
+  ["pinned", "cannot modify pinned issue q-1 (use --force to override)"],
+  ["open children", "cannot close q-1: 1 open child issue(s); close children first or use --force to override"],
+  ["a gate", "cannot close q-1: gate condition not satisfied: run pending (use --force to override)"],
+  ["another id blocked", "cannot close blocked issue: q-2 is blocked by [t-1] (use --force to override)"],
+  ["a warning before the refusal", `Warning: could not evaluate gate condition: x\n${BLOCKED}`],
+  ["more text after the refusal", `${BLOCKED} and more`],
+];
+for (const [name, stderr] of OTHER) {
+  reset();
+  lines.length = 0;
+  refusals.set("close", `${stderr}\n`);
+  result = await answerLogged({ action: "respond", text: SECRET });
+  assert.equal(result.code, "answer_saved_close_failed", name);
+  assert.deepEqual(closes(), [["close", "q-1", "--reason", "Responded"]], `${name}: one plain close, no --force`);
+  assert.equal(item.status, "open", name);
+  assert.deepEqual(lines, [`human: the close of q-1 failed after its answer was saved: BdError: ${JSON.stringify(stderr.split("\n")[0])}`], name);
+  noSecret();
+  // A bare Dismiss saved nothing: bd's error, as before, and no --force.
+  reset();
+  refusals.set("close", `${stderr}\n`);
+  await assert.rejects(answerLogged({ action: "dismiss" }), (e) => e.name === "BdError" && e.message === stderr, name);
+  assert.equal(closes().length, 1, name);
+}
+console.log("PASS blocked question: pinned, open children, a gate, another id or other text keep today's refusal, with bd's words in the log");
+
+// An item that is not a waiting question keeps today's refusal.
+// The human route: no human label is stale before any write.
+blocked();
+item = { ...item, labels: ["question"] };
+assert.equal((await answerLogged({ action: "respond", text: SECRET })).code, "stale_question");
+assert.deepEqual(calls().map((c) => c[0]), ["show"]);
+// The board's status change (a drag to Closed, a close in the drawer) of a blocked item: bd's
+// refusal, one plain close, no --force; with or without the human label.
+for (const labels of [["question"], ["human", "question"]]) {
+  blocked();
+  item = { ...item, labels };
+  await assert.rejects(store.setStatus("q-1", "closed", ACTOR, "Done"), (e) => e.name === "BdError" && e.message === BLOCKED);
+  assert.deepEqual(closes(), [["close", "q-1", "--reason", "Done"]], `${labels}: no --force`);
+  assert.equal(item.status, "open");
+}
+// closeAnswered itself: an item without the human label is not forced.
+blocked();
+await assert.rejects(store.inOneSlot((s) => closeAnswered(s, "q-1", { ...item, labels: ["question"] }, ACTOR, "Responded", (line) => lines.push(line), "human")), (e) => e.message === BLOCKED);
+assert.equal(closes().length, 1);
+assert.deepEqual(lines, []);
+// isBlockedRefusal: only a BdError with bd's exact words, for this id.
+const bdError = (message) => Object.assign(new Error(message), { name: "BdError" });
+assert.equal(isBlockedRefusal(bdError(BLOCKED), "q-1"), true);
+assert.equal(isBlockedRefusal(bdError("cannot close blocked issue: q-1 is blocked by [t-1 t-2]"), "q-1"), true, "two blockers, no hint");
+assert.equal(isBlockedRefusal(bdError(BLOCKED), "q-10"), false);
+assert.equal(isBlockedRefusal(new Error(BLOCKED), "q-1"), false, "not a BdError");
+assert.equal(isBlockedRefusal(bdError(`${BLOCKED}\ncannot modify pinned issue q-1`), "q-1"), false, "a second line");
+console.log("PASS blocked question: a non-human item, and the board's own status change, keep today's refusal");
+
+// bd's own words on a BdError: the first line of its stderr, bounded, never the exec error's message.
+const failWith = async (command, stderr, step) => {
+  reset();
+  refusals.set(command, stderr);
+  return store.inOneSlot(step).then(() => assert.fail("no refusal"), (e) => e);
+};
+let e = await failWith("close", "  \n\tfirst line\u0007 here\nsecond line\n", (s) => s.close("q-1", ACTOR, "Responded"));
+assert.equal(e.detail, "first line  here", "the first line with text; a control character is a space");
+assert.equal(bdErrorLine(e), 'BdError: "first line  here"');
+e = await failWith("close", `${"x".repeat(500)}\n`, (s) => s.close("q-1", ACTOR, "Responded"));
+assert.equal(e.detail.length, 240);
+assert.ok(e.detail.endsWith("…"));
+e = await failWith("update", JSON.stringify({ error: "issue q-1 not found", code: "not_found" }), (s) => s.setMetadata("q-1", { k: "v" }, ACTOR));
+assert.equal(bdErrorLine(e), 'BdError (not_found): "issue q-1 not found"', "bd's JSON error");
+// No stderr: the message is node's, which quotes the argv (here a comment's text): no detail.
+e = await failWith("comment", "", (s) => s.addComment("q-1", SECRET, ACTOR));
+assert.ok(e.message.includes(SECRET), "the exec message quotes the argv");
+assert.equal(e.detail, undefined);
+assert.equal(bdErrorLine(e), "BdError");
+// A bd that times out names the command only.
+assert.equal(bdErrorLine(Object.assign(new Error("bd close did not finish within 60 s"), { name: "BdError", code: "bd_timeout" })), "BdError (bd_timeout)");
+console.log("PASS bd's words: the first line of bd's stderr, bounded, never the exec message that quotes the argv");
+
+// To Review: a Reverse closes a blocked question too; another refusal keeps today's reverse_incomplete.
+const reviewLogged = (body) => answerReview(store, "q-1", { ...body, click_id: CLICK }, { actor: ACTOR, now: () => "2026-11-10T12:00:00Z", log: (line) => lines.push(line) });
+reviewed();
+lines.length = 0;
+refusals.set("close", `${BLOCKED}\n`);
+const reversedBlocked = await reviewLogged({ action: "reverse", answer: { action: "respond", text: SECRET } });
+assert.equal(reversedBlocked.ok, true, JSON.stringify(reversedBlocked));
+assert.equal(reversedBlocked.bead.status, "closed");
+assert.equal(reversedBlocked.bead.metadata["board.review"], "reversed");
+assert.deepEqual(closes(), [["close", "q-1", "--reason", "Responded"], ["close", "q-1", "--reason", "Responded", "--force"]]);
+assert.deepEqual(lines, [`review: q-1 is blocked, so its answer closes it with --force: BdError: ${JSON.stringify(BLOCKED)}`]);
+noSecret();
+reviewed();
+lines.length = 0;
+refusals.set("close", "cannot modify pinned issue q-1 (use --force to override)\n");
+const reversedPinned = await reviewLogged({ action: "reverse", answer: { action: "respond", text: SECRET } });
+assert.equal(reversedPinned.code, "reverse_incomplete");
+assert.equal(closes().length, 1, "no --force");
+assert.deepEqual(lines, ['review: the close of q-1 failed: BdError: "cannot modify pinned issue q-1 (use --force to override)"', "review: reverse_incomplete on q-1: BdError"]);
+noSecret();
+// Accept closes nothing: a blocked item takes its review record, with no close.
+reviewed();
+refusals.set("close", `${BLOCKED}\n`);
+assert.equal((await reviewLogged({ action: "accept" })).ok, true);
+assert.equal(closes().length, 0);
+console.log("PASS blocked question in To Review: a Reverse closes it with --force; another refusal keeps reverse_incomplete; Accept closes nothing");
 
 // ---- Every bd call has a time limit ----
 assert.ok(options.length > 0 && options.every((o) => o.timeout === 60000), "every bd call runs with a 60 s execFile timeout");
