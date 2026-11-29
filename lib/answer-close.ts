@@ -3,21 +3,26 @@ import type { SlotSteps } from "./store";
 import { bdErrorLine } from "./review";
 
 /**
- * Does bd refuse to close `id` because a live blocker holds it, and for no
- * other reason? bd 1.3.1 says so in one line (storage.ErrCloseBlocked, and the
- * hint that cmd/bd/close_direct.go adds):
+ * The blockers that bd names when it refuses to close `id` because live
+ * blockers hold it, and for no other reason; null for any other error. bd 1.3.1
+ * says so in one line (storage.ErrCloseBlocked, and the hint that
+ * cmd/bd/close_direct.go and close_proxied_server.go add):
  *
  *   cannot close blocked issue: ID is blocked by [A B] (use --force to override)
  *
- * bd checks the other refusals first, each in its own words: a pinned item, a
- * template and another actor's claim, an unsatisfied gate (the CLI's preflight),
- * then open children (in the engine, before the blockers). So this refusal says
- * that each of those passed. Any other text, more lines, or another id: no.
+ * bd checks the other refusals of the item first, each in its own words: a
+ * pinned item, a template and another actor's claim, the item's own
+ * unsatisfied gate (the CLI's preflight), then open children (in the engine,
+ * before the blockers). So this refusal says that each of those passed. Any
+ * other text, more lines, another id, no blocker or a blocker that is no id: null.
  */
-export function isBlockedRefusal(err: unknown, id: string): boolean {
-  if (!(err instanceof Error) || err.name !== "BdError") return false;
-  const m = /^cannot close blocked issue: (\S+) is blocked by \[[^\]\n]*\](?: \(use --force to override\))?$/.exec(err.message.trim());
-  return m !== null && m[1] === id;
+export function blockersOf(err: unknown, id: string): string[] | null {
+  if (!(err instanceof Error) || err.name !== "BdError") return null;
+  const m = /^cannot close blocked issue: (\S+) is blocked by \[([^\]\n]*)\](?: \(use --force to override\))?$/.exec(err.message.trim());
+  if (m === null || m[1] !== id) return null;
+  const blockers = m[2].split(/\s+/).filter((b) => b !== "");
+  // An id as bd writes one (also another repo's `external:PROJECT:ID`); anything else: not this refusal.
+  return blockers.length > 0 && blockers.every((b) => /^[A-Za-z0-9._:/-]{1,128}$/.test(b)) ? blockers : null;
 }
 
 /**
@@ -28,12 +33,18 @@ export function isBlockedRefusal(err: unknown, id: string): boolean {
  * wait for its task, and bd then refuses the close. On that refusal alone the
  * close runs again with `--force`. bd has one --force for a blocker, open
  * children, a pinned item and a gate; the retry comes only after bd refused for
- * the blocker alone (isBlockedRefusal), so it waives the blocker. The
- * dependency stays as the record, and the log says the close was forced.
+ * blockers alone (blockersOf), so it waives the blockers. The dependency stays
+ * as the record, and the log says the close was forced.
+ *
+ * A gate is a blocker to bd when the question waits on it (`bd gate create
+ * --blocks QUESTION`: a person's approval, a timer, a PR): it is never waived.
+ * Each blocker that bd names is read first; a gate, or a blocker that cannot be
+ * read (another repo's item, a failed read), keeps bd's refusal.
  *
  * Any other refusal, and an item without the `human` label, fails as before.
- * Known limit: another writer (an agent's bd) can pin the item or give it an
- * open child between the two calls, and the forced close then waives that too.
+ * Known limit: another writer (an agent's bd) can pin the item, give it an open
+ * child or a gate between the refusal and the forced close, and the forced
+ * close then waives that too.
  *
  * `item` is the item as read in this slot (its id is bd's full id); `id` is
  * the id the route was given, as every other step uses it.
@@ -50,7 +61,21 @@ export async function closeAnswered(
   try {
     await s.close(id, actor, reason);
   } catch (e) {
-    if (!item.labels.includes("human") || !isBlockedRefusal(e, item.id)) throw e;
+    const blockers = blockersOf(e, item.id);
+    if (!item.labels.includes("human") || blockers === null) throw e;
+    for (const blocker of blockers) {
+      let found: Bead | null = null;
+      try {
+        found = await s.get(blocker);
+      } catch {
+        found = null;
+      }
+      if (found === null || found.issue_type === "gate") {
+        const why = found === null ? "an item it cannot read" : "a gate";
+        log(`${scope}: ${id} waits on ${why} (${blocker}), so its close is not forced: ${bdErrorLine(e)}`);
+        throw e;
+      }
+    }
     log(`${scope}: ${id} is blocked, so its answer closes it with --force: ${bdErrorLine(e)}`);
     await s.close(id, actor, reason, { force: true });
   }

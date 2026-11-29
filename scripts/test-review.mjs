@@ -381,6 +381,18 @@ for (const failAt of ["comment", "meta"]) {
   // bd's own words (bdErrorLine) go only with a bd call whose argv holds no
   // answer text: every step of lib/human-answer.ts that logs, and a close. A
   // Reverse's error can come from its comment, so that line keeps errorTag.
+  // Each log line that names bd's words, by its text: a new one fails here until someone checks
+  // that its bd call's argv holds no answer text (a comment's does), and adds it.
+  const bdWords = [];
+  const BD_WORDS = [
+    "human-answer: human: the click mark of ${id} was not written, so it is not closed: ",
+    "human-answer: human: the close of ${id} failed after its answer was saved: ",
+    "human-answer: human: the review record of ${id} stays: ",
+    "human-answer: human: the answer to ${id} is written, but the read after it failed: ",
+    "review-answer: review: the close of ${id} failed: ",
+    "answer-close: ${scope}: ${id} waits on ${why} (${blocker}), so its close is not forced: ",
+    "answer-close: ${scope}: ${id} is blocked, so its answer closes it with --force: ",
+  ];
   for (const [route, lib] of [["human", "human-answer"], ["review", "review-answer"], [null, "answer-close"]]) {
     if (route) {
       const routeSrc = readFileSync(new URL(`../app/api/p/[projectId]/beads/[id]/${route}/route.ts`, import.meta.url), "utf8");
@@ -394,10 +406,12 @@ for (const failAt of ["comment", "meta"]) {
       assert.match(line, new RegExp(`log\\(\`[^\`]*\\$\\{${tag}\\([^)]*\\)\\}\`\\);`), `${lib}: ${line.trim()}`);
       if (/\be\.code\b/.test(line)) assert.equal(tag, "errorTag", `${lib}: a Reverse's error keeps errorTag: ${line.trim()}`);
       if (lib === "review-answer" && tag === "bdErrorLine") assert.match(line, /the close of/, `${lib}: bd's words only for a close`);
+      if (tag === "bdErrorLine") bdWords.push(`${lib}: ${/log\(`([^`]*)\$\{bdErrorLine/.exec(line)[1]}`);
     }
     // The default sink passes the line on as it is.
     if (route) assert.ok(src.includes("((line: string) => console.error(line))"), `${route}: the default log is console.error`);
   }
+  assert.deepEqual(bdWords, BD_WORDS, "the log lines that name bd's words");
   // bdErrorLine adds bd's own words (BdError.detail) to the tag, quoted and bounded; with no detail it is errorTag.
   const { bdErrorLine } = review;
   const withDetail = (detail, code) => Object.assign(new BdError("SECRET ANSWER TEXT", code), { detail });

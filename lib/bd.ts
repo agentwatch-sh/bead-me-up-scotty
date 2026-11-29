@@ -35,8 +35,9 @@ const BD_TIMEOUT_MS = Number(process.env.SCOTTY_BD_TIMEOUT_MS) > 0 ? Number(proc
 export class BdError extends Error {
   code?: string;
   /**
-   * bd's own words: the first line of what bd wrote to stderr, at most
-   * BD_DETAIL_MAX characters, with control characters as spaces. Never the exec
+   * bd's own words: the first line of what bd wrote to stderr (and its last
+   * line, when there are more), at most BD_DETAIL_MAX characters, with no
+   * terminal escapes and no control or line-break characters. Never the exec
    * error's own message, which quotes the argv (an answer's text). bd can quote
    * its argv too, so a log line names it only for a call whose argv holds no
    * answer text (lib/review.ts, bdErrorLine).
@@ -52,11 +53,21 @@ export class BdError extends Error {
 
 export const BD_DETAIL_MAX = 240;
 
-/** The first line of bd's stderr that holds text, bounded (BdError.detail). */
+/**
+ * bd's stderr for a log line (BdError.detail): its first line that holds text,
+ * and its last one when there are more (a warning can come before bd's
+ * refusal), bounded. Terminal escapes go; a control character (C0, DEL, C1)
+ * and a Unicode line or paragraph separator are a space, so one log line stays one line.
+ */
 export function bdDetail(stderr: string): string | undefined {
-  const line = stderr.split("\n").map((l) => l.replace(/[\u0000-\u001f\u007f]/g, " ").trim()).find((l) => l !== "");
-  if (!line) return undefined;
-  return line.length > BD_DETAIL_MAX ? `${line.slice(0, BD_DETAIL_MAX - 1)}…` : line;
+  const lines = stderr
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim())
+    .filter((l) => l !== "");
+  if (lines.length === 0) return undefined;
+  const text = lines.length === 1 ? lines[0] : `${lines[0]} … ${lines[lines.length - 1]}`;
+  return text.length > BD_DETAIL_MAX ? `${text.slice(0, BD_DETAIL_MAX - 1)}…` : text;
 }
 
 /**
