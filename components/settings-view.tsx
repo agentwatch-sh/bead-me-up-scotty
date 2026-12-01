@@ -215,7 +215,7 @@ function SettingsForm({ data }: { data: DoctorResponse }) {
           <div>
             <div className="text-[13px]">Theme</div>
             <div className="text-[11.5px] text-[var(--text-3)]">
-              Saved per project — each project remembers its own theme on this device.
+              One theme for all projects — saved on this device.
               Currently <span className="font-[550] text-[var(--text-2)]">{theme.name}</span>.
             </div>
           </div>

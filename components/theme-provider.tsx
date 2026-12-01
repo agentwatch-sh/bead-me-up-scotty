@@ -4,11 +4,20 @@ import { usePathname } from "next/navigation";
 import { getTheme, type ThemeDef, type ThemeMode } from "@/lib/themes";
 
 /**
- * Per-project theme (bead-me-up-scotty-81k). The chosen theme is stored per-device
- * in localStorage, keyed by the active project so different projects look different
- * and don't get confused. Project identity comes from the /p/<projectId> URL; the
- * launcher (no project) uses a shared key.
+ * One theme for all boards. The chosen theme is stored per device in localStorage
+ * under one key, THEME_KEY: every board (/p/<projectId>) and the launcher read it,
+ * and setTheme and toggle write it. A key per board made the user set dark mode
+ * again on each board, and agentwatch serves every board on one origin
+ * (/board/p/<projectId>), so one key reaches them all. Other tabs follow through
+ * the storage event; this tab through THEME_EVENT.
+ *
+ * Until the first choice writes THEME_KEY, a page reads the key that the older
+ * per-board scheme wrote for it (`bmus.theme.<projectId>`, the launcher
+ * `bmus.theme`), then the older single key `bmus-theme`, then the default, so no
+ * board changes its theme at the update. Those keys are read, never written.
+ * THEME_KEY does not start with `bmus.theme.`, so no project id can produce it.
  */
+const THEME_KEY = "bmus.theme-all";
 const LEGACY_KEY = "bmus-theme";
 const THEME_EVENT = "bmus:theme";
 
@@ -25,7 +34,8 @@ function serverSnapshot(): string {
   return "light";
 }
 
-function storageKey(projectId: string | null): string {
+/** The key the older per-board scheme wrote for this page (read only). */
+function boardKey(projectId: string | null): string {
   return projectId ? `bmus.theme.${projectId}` : "bmus.theme";
 }
 
@@ -54,12 +64,17 @@ function projectIdFromPath(pathname: string | null): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
-/** Reads the saved theme id for a project, falling back to the legacy key, then default. */
+/**
+ * Reads the saved theme id: the one key, else this page's old per-board key, else
+ * the legacy key, else the default. An unknown id gives the default.
+ */
 function readThemeId(projectId: string | null): string {
   try {
     const store = getStore();
     const stored = store
-      ? (store.getItem(storageKey(projectId)) ?? store.getItem(LEGACY_KEY))
+      ? (store.getItem(THEME_KEY) ??
+        store.getItem(boardKey(projectId)) ??
+        store.getItem(LEGACY_KEY))
       : null;
     return getTheme(stored).id;
   } catch {
@@ -89,7 +104,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const projectId = projectIdFromPath(pathname);
 
   // Hydration must match the server's light snapshot before reading browser
-  // preferences. React then applies the saved project theme and subscribes to changes.
+  // preferences. React then applies the saved theme and subscribes to changes.
   const themeId = React.useSyncExternalStore(
     subscribe,
     () => readThemeId(projectId),
@@ -107,13 +122,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   // provider updates from the external store). Notify this tab after saving;
   // the native storage event handles other tabs.
   function setTheme(id: string) {
-    getStore()?.setItem(storageKey(projectId), getTheme(id).id);
+    getStore()?.setItem(THEME_KEY, getTheme(id).id);
     window.dispatchEvent(new Event(THEME_EVENT));
   }
   // Quick Light<->Dark switch (sidebar button, T shortcut, launcher).
   function toggle() {
     const next = getTheme(readThemeId(projectId)).mode === "dark" ? "light" : "dark";
-    getStore()?.setItem(storageKey(projectId), next);
+    getStore()?.setItem(THEME_KEY, next);
     window.dispatchEvent(new Event(THEME_EVENT));
   }
 

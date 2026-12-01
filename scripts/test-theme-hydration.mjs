@@ -28,7 +28,9 @@ try {
  await page.reload();
  await themeToggle().waitFor();
  await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');
- assert.equal(await page.evaluate(()=>localStorage.getItem('bmus.theme.demo')),'light');
+ // The toggle writes the one key for all boards; the old per-board key stays as it was.
+ assert.equal(await page.evaluate(()=>localStorage.getItem('bmus.theme-all')),'light');
+ assert.equal(await page.evaluate(()=>localStorage.getItem('bmus.theme.demo')),'dark');
  assert.deepEqual(errors,[]);
  console.log('PASS: saved dark theme hydration, reload, toggle, and persistence');
 } finally { await browser.close(); }
