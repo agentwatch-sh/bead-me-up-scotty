@@ -7,6 +7,7 @@ import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import {
   findRefs, toRepoPath, pathCandidates, wholeRef, parseGithubSlug, fillFileLink, isSafeRefHref, MAX_PATHS_PER_TEXT, remarkRepoRefs,
+  knownRepoIndex,
 } from "../lib/repo-refs.ts";
 
 const files = new Set(["agentwatch/daemon/no_dump.py", "README.md", "docs/a b.md", ".github/workflows/ci.yml"]);
@@ -84,7 +85,9 @@ assert.deepEqual(kinds("55e6b91 #654 owner/repo#3", { ...ctx, github: null }), [
 // --- Rule 2: the words right before `#N` say which repo ----------------------
 {
   const board = { ...ctx, github: { owner: "MarketData-App", repo: "daily-standup" } };
-  const issues = (text) => kinds(text, board).filter((k) => k[0] === "issue").map((k) => [k[1], k[2]]);
+  // This block pins the repo of each mark; the page (`/pull/N` or `/issues/N`)
+  // has its own block below, so a pull request link counts as its issue link here.
+  const issues = (text) => kinds(text, board).filter((k) => k[0] === "issue").map((k) => [k[1], k[2].replace(/\/pull\/(\d+)$/, "/issues/$1")]);
   const runner = (n) => `https://github.com/MarketData-App/self-hosted-runner/issues/${n}`;
   const own = (n) => `https://github.com/MarketData-App/daily-standup/issues/${n}`;
   // The report (daily-standup board item ds-n6b): another repo's PR links to
@@ -135,7 +138,7 @@ assert.deepEqual(kinds("55e6b91 #654 owner/repo#3", { ...ctx, github: null }), [
   // An ordinary English word is no repo name: plain text, never a cross-repo
   // link, and never the board's repo either (it may name another repo).
   for (const text of ["step #3", "Step #3", "item #2", "the #1", "our #1 goal", "option #2", "provisioner PR #13",
-    "agentwatch #12", "Scotty PR #95", "Alice's PR #14", "upstream PR #95", "security issue #13", "merge request #5",
+    "agentwatch #12", "Scotty PR #95", "Alice's PR #14", "upstream PR #95", "security issue #13",
     "step#3", "a#12", "PR#12"]) {
     assert.deepEqual(issues(text), [], text);
   }
@@ -175,7 +178,203 @@ assert.deepEqual(kinds("55e6b91 #654 owner/repo#3", { ...ctx, github: null }), [
   // Never inside a URL.
   assert.deepEqual(issues("https://example.com/?q=self-hosted-runner#13"), []);
   // The board repo's owner is the guess for the other repo.
-  assert.deepEqual(kinds("code-review-bot PR #2").map((k) => k[2]), ["https://github.com/agentwatch-sh/code-review-bot/issues/2"]);
+  assert.deepEqual(kinds("code-review-bot PR #2").map((k) => k[2]), ["https://github.com/agentwatch-sh/code-review-bot/pull/2"]);
+}
+
+// --- Rule 2: the page of a mark: `/pull/N` after a `PR` word, else `/issues/N` ---
+{
+  const hrefs = (text, c = ctx) => kinds(text, c).filter((k) => k[0] === "issue").map((k) => [k[1], k[2]]);
+  const pull = (n, repo = "agentwatch-sh/agentwatch") => `https://github.com/${repo}/pull/${n}`;
+  const issue = (n, repo = "agentwatch-sh/agentwatch") => `https://github.com/${repo}/issues/${n}`;
+  // The operator's report: a mark after `PR` opened the issue page.
+  assert.deepEqual(hrefs("Fixed in PR #433."), [["#433", pull(433)]]);
+  // The pull request page: after PR, PRs, pull, pull request, merge request, in any case.
+  for (const text of ["PR #13", "pr #13", "Pr #13", "PRs #13", "prs #13", "pull #13", "Pull #13", "pulls #13",
+    "pull request #13", "Pull Request #13", "PULL REQUEST #13", "pull requests #13", "pull-request #13", "pull-requests #13",
+    "merge request #13", "Merge Request #13", "merge requests #13", "merge-request #13", "Merge-Requests #13",
+    "the PR #13", "the draft PR #13", "Tested PR #13", "see PR #13", "GitHub PR #13", "PR: #13", "PR (#13)", "PR - #13",
+    "pull request: #13", "pull\nrequest #13", "PR\n#13", "review PR #13", "merged PR #13"]) {
+    assert.deepEqual(hrefs(text), [["#13", pull(13)]], text);
+  }
+  // The issue page: after issue, bug or ticket, and with no keyword (GitHub forwards
+  // an issue link of a pull request to the pull request).
+  for (const text of ["issue #13", "Issue #13", "issues #13", "bug #13", "Bugs #13", "ticket #13", "TICKETS #13", "#13",
+    "(#13)", "see #13", "fixes #13", "Closes #13", "merge #13", "merged #13", "issue: #13", "the issue #13", "done. #13"]) {
+    assert.deepEqual(hrefs(text), [["#13", issue(13)]], text);
+  }
+  // A list keeps its page; a keyword in it changes the page.
+  assert.deepEqual(hrefs("PRs #5 and #6"), [["#5", pull(5)], ["#6", pull(6)]]);
+  assert.deepEqual(hrefs("PR #13 and issue #14"), [["#13", pull(13)], ["#14", issue(14)]]);
+  assert.deepEqual(hrefs("issue #13 and PR #14"), [["#13", issue(13)], ["#14", pull(14)]]);
+  assert.deepEqual(hrefs("PRs #5, #6, and #7"), [["#5", pull(5)], ["#6", pull(6)], ["#7", pull(7)]]);
+  assert.deepEqual(hrefs("PRs #5 & #6 or #7"), [["#5", pull(5)], ["#6", pull(6)], ["#7", pull(7)]]);
+  assert.deepEqual(hrefs("PRs: #5, #6"), [["#5", pull(5)], ["#6", pull(6)]]);
+  assert.deepEqual(hrefs("PRs (#5, #6)"), [["#5", pull(5)], ["#6", pull(6)]]);
+  assert.deepEqual(hrefs("PR #1, bug #2 and ticket #3"), [["#1", pull(1)], ["#2", issue(2)], ["#3", issue(3)]]);
+  assert.deepEqual(hrefs("issue #5 and merge request #6, #7"), [["#5", issue(5)], ["#6", pull(6)], ["#7", pull(7)]]);
+  assert.deepEqual(hrefs("PR #13 and pull request #14"), [["#13", pull(13)], ["#14", pull(14)]]);
+  assert.deepEqual(hrefs("two PRs #5 and #6"), [["#5", pull(5)], ["#6", pull(6)]]);
+  // A list ends at other words or a sentence end: the next mark reads its own words.
+  assert.deepEqual(hrefs("PR #13. #14"), [["#13", pull(13)], ["#14", issue(14)]]);
+  assert.deepEqual(hrefs("PR #13 fixes #14"), [["#13", pull(13)], ["#14", issue(14)]]);
+  // A keyword reaches over an opening bracket, a colon or a dash, never over a comma, a semicolon or a closing bracket.
+  assert.deepEqual(hrefs("Before the PR, #13 must close"), [["#13", issue(13)]]);
+  assert.deepEqual(hrefs("the PR; #13"), [["#13", issue(13)]]);
+  assert.deepEqual(hrefs("Merged the PR, vedlo/vedlo#12 tracks the bug"), [["vedlo/vedlo#12", issue(12, "vedlo/vedlo")]]);
+  assert.deepEqual(hrefs("PR [#13]"), [["#13", pull(13)]]);
+  assert.deepEqual(hrefs("PR \u2013 #13"), [["#13", pull(13)]]);
+  assert.deepEqual(hrefs("Fixes #3, see PR #4"), [["#3", issue(3)], ["#4", pull(4)]]);
+  // `owner/repo#N`: the issue page unless a `PR` word stands right before it.
+  assert.deepEqual(hrefs("vedlo/vedlo#1720"), [["vedlo/vedlo#1720", issue(1720, "vedlo/vedlo")]]);
+  assert.deepEqual(hrefs("see vedlo/vedlo#1720"), [["vedlo/vedlo#1720", issue(1720, "vedlo/vedlo")]]);
+  assert.deepEqual(hrefs("issue vedlo/vedlo#1720"), [["vedlo/vedlo#1720", issue(1720, "vedlo/vedlo")]]);
+  assert.deepEqual(hrefs("PR vedlo/vedlo#1720"), [["vedlo/vedlo#1720", pull(1720, "vedlo/vedlo")]]);
+  assert.deepEqual(hrefs("PR: vedlo/vedlo#1720"), [["vedlo/vedlo#1720", pull(1720, "vedlo/vedlo")]]);
+  assert.deepEqual(hrefs("pull request vedlo/vedlo#1720"), [["vedlo/vedlo#1720", pull(1720, "vedlo/vedlo")]]);
+  assert.deepEqual(hrefs("PRs vedlo/vedlo#1 and #2"), [["vedlo/vedlo#1", pull(1, "vedlo/vedlo")], ["#2", pull(2, "vedlo/vedlo")]]);
+  assert.deepEqual(hrefs("vedlo/vedlo#1 and PR #2"), [["vedlo/vedlo#1", issue(1, "vedlo/vedlo")], ["#2", pull(2, "vedlo/vedlo")]]);
+  // A mark glued to a repo name reads the word before the name.
+  assert.deepEqual(hrefs("self-hosted-runner#13"), [["self-hosted-runner#13", issue(13, "agentwatch-sh/self-hosted-runner")]]);
+  assert.deepEqual(hrefs("PR self-hosted-runner#13"), [["self-hosted-runner#13", pull(13, "agentwatch-sh/self-hosted-runner")]]);
+  // Another repo's mark gets its page too.
+  assert.deepEqual(hrefs("self-hosted-runner PR #13 and issue #14"),
+    [["#13", pull(13, "agentwatch-sh/self-hosted-runner")], ["#14", issue(14, "agentwatch-sh/self-hosted-runner")]]);
+  assert.deepEqual(hrefs("self-hosted-runner bug #13"), [["#13", issue(13, "agentwatch-sh/self-hosted-runner")]]);
+  // Left as before: `PR#12` glued is no link; `request #5` alone is no keyword.
+  assert.deepEqual(hrefs("PR#12"), []);
+  assert.deepEqual(hrefs("request #5"), []);
+  console.log("PASS repo refs: the page of a mark (pull request or issue)");
+}
+
+// --- Rule 2: words that name no GitHub item give no link ----------------------
+{
+  const hrefs = (text, c = ctx) => kinds(text, c).filter((k) => k[0] === "issue").map((k) => [k[1], k[2]]);
+  const own = (n, page = "issues") => `https://github.com/agentwatch-sh/agentwatch/${page}/${n}`;
+  // The operator's report: numbers that are no GitHub items got links.
+  assert.deepEqual(hrefs("review #2 found nothing"), []);
+  assert.deepEqual(hrefs("item 4 and #5"), []);
+  for (const word of ["review", "round", "item", "attempt", "try", "pass", "gate", "phase", "part", "point", "mail", "comment",
+    "question", "answer", "choice", "slide", "page", "line", "row", "column", "test", "case", "step", "option", "stage",
+    "section", "chapter", "figure", "table", "reviews", "rounds", "items", "tries", "passes", "tests", "cases"]) {
+    assert.deepEqual(hrefs(`${word} #3`), [], word);
+    assert.deepEqual(hrefs(`${word[0].toUpperCase()}${word.slice(1)} #3`), [], word);
+    assert.deepEqual(hrefs(`${word} 2 and #3`), [], `${word}: a list`);
+  }
+  // A list of numbers that such a word starts: `,`, `&`, `and`, `or` and `#N` go on with it.
+  for (const text of ["items 3, 4, #5", "items 3, 4 and #5", "items 3, 4, and #5", "rounds 1 & #2", "attempt 2 or #3",
+    "item #4 and #5", "review #2 and #3", "items 3, #4, 5 and #6", "page 1\nand #2"]) {
+    assert.deepEqual(hrefs(text), [], text);
+  }
+  // Only right before the mark, or before its list of numbers: a keyword between makes it a GitHub item.
+  assert.deepEqual(hrefs("review PR #4"), [["#4", own(4, "pull")]]);
+  assert.deepEqual(hrefs("PR review #2"), []);
+  // A mark with its own keyword after one of no GitHub item reads its own words: the list's "no link" stops there.
+  assert.deepEqual(hrefs("review #2 and PR #3"), [["#3", own(3, "pull")]]);
+  assert.deepEqual(hrefs("item #4 and issue #5"), [["#5", own(5)]]);
+  assert.deepEqual(hrefs("round #1, PR #2"), [["#2", own(2, "pull")]]);
+  assert.deepEqual(hrefs("review#2 and PR #3"), [["#3", own(3, "pull")]]);
+  assert.deepEqual(hrefs("item 4 and PR #5"), [["#5", own(5, "pull")]]);
+  assert.deepEqual(hrefs("review #2, #3 and PR #4"), [["#4", own(4, "pull")]]);
+  assert.deepEqual(hrefs("provisioner PR #4 and issue #5"), [], "an English word's list keeps its no link");
+  assert.deepEqual(hrefs("Fixed the tests and #5"), [["#5", own(5)]], "no number between: no list of numbers");
+  assert.deepEqual(hrefs("fixes #4 and #5"), [["#4", own(4)], ["#5", own(5)]]);
+  assert.deepEqual(hrefs("2 and #5"), [["#5", own(5)]], "a list with no word before it");
+  assert.deepEqual(hrefs("item 4. See #5"), [["#5", own(5)]], "a sentence ends the list");
+  // Behind punctuation the word reads as before (`Fixes: #12` is an issue): the punctuation rule.
+  assert.deepEqual(hrefs("review: #2"), [["#2", own(2)]]);
+  // The list is read back at most twelve words.
+  const long = `item ${Array.from({ length: 13 }, (_, i) => i + 1).join(", ")} and #14`;
+  assert.deepEqual(hrefs(long), [["#14", own(14)]], long);
+  assert.deepEqual(hrefs(`item ${Array.from({ length: 10 }, (_, i) => i + 1).join(", ")} and #14`), []);
+  // Good before, and still: no link for these words (an English word may also name another repo).
+  for (const text of ["step #3", "option #2", "release #3", "CI run #42", "the #1 priority", "provisioner PR #4"]) {
+    assert.deepEqual(hrefs(text), [], text);
+  }
+  console.log("PASS repo refs: words of no GitHub item, and their lists of numbers");
+}
+
+// --- Rule 2: the repos of this box name the repo of a mark --------------------
+{
+  const known = knownRepoIndex([
+    { owner: "agentwatch-sh", repo: "agentwatch", folders: ["agentwatch", "agentwatch-lead"] },
+    { owner: "agentwatch-sh", repo: "agent-browser", folders: ["agent-browser", "agent-browser-wt"] },
+    { owner: "agentwatch-sh", repo: "chrome-extension", folders: ["chrome-extension"] },
+    { owner: "agentwatch-sh", repo: "bead-me-up-scotty", folders: ["bead-me-up-scotty", "scotty-117"] },
+    { owner: "agentwatch-sh", repo: "provisioner", folders: ["provisioner"] },
+    { owner: "vedlo", repo: "vedlo", folders: ["vedlo"] },
+    { owner: "MarketData-App", repo: "code-review-bot", folders: ["code-review-bot"] },
+    { owner: "MarketData-App", repo: "api-server", folders: ["mdapi"] },
+    // One name, two owners, none the board's: no name. One of the board's owner: that one.
+    { owner: "AsyncAlchemist", repo: "tools", folders: ["tools"] },
+    { owner: "MarketDataApp", repo: "tools", folders: ["tools"] },
+    { owner: "agentwatch-sh", repo: "docs", folders: ["docs"] },
+    { owner: "MarketDataApp", repo: "docs", folders: ["docs"] },
+    // Words that the rules read as words are never names.
+    { owner: "x-org", repo: "review", folders: ["test", "the", "fixes", "PR", "issue", "request", "merge", "and", "item"] },
+  ]);
+  const box = { ...ctx, known };
+  const hrefs = (text, c = box) => kinds(text, c).filter((k) => k[0] === "issue").map((k) => [k[1], k[2]]);
+  const gh = (repo, page, n) => `https://github.com/${repo}/${page}/${n}`;
+  // The operator's examples.
+  assert.deepEqual(hrefs("agent-browser PR #433"), [["#433", gh("agentwatch-sh/agent-browser", "pull", 433)]]);
+  assert.deepEqual(hrefs("chrome-extension PR #71"), [["#71", gh("agentwatch-sh/chrome-extension", "pull", 71)]]);
+  assert.deepEqual(hrefs("vedlo #1667"), [["#1667", gh("vedlo/vedlo", "issues", 1667)]], "the repo's owner, not the board's");
+  assert.deepEqual(hrefs("Scotty PR #117"), [], "no alias beyond a folder and the GitHub name");
+  assert.deepEqual(hrefs("bead-me-up-scotty PR #117"), [["#117", gh("agentwatch-sh/bead-me-up-scotty", "pull", 117)]]);
+  assert.deepEqual(hrefs("scotty-117 PR #9"), [["#9", gh("agentwatch-sh/bead-me-up-scotty", "pull", 9)]], "a folder name");
+  assert.deepEqual(hrefs("mdapi PR #9"), [["#9", gh("MarketData-App/api-server", "pull", 9)]], "a folder of another name");
+  assert.deepEqual(hrefs("provisioner PR #4"), [["#4", gh("agentwatch-sh/provisioner", "pull", 4)]], "known: may be English, links");
+  assert.deepEqual(hrefs("code-review-bot #4"), [["#4", gh("MarketData-App/code-review-bot", "issues", 4)]], "its real owner");
+  assert.deepEqual(hrefs("agentwatch-lead #5"), [["#5", gh("agentwatch-sh/agentwatch", "issues", 5)]], "a folder of the board's repo");
+  // Any case; the link takes the repo's own spelling.
+  assert.deepEqual(hrefs("Agent-Browser PR #433"), [["#433", gh("agentwatch-sh/agent-browser", "pull", 433)]]);
+  assert.deepEqual(hrefs("VEDLO #1667"), [["#1667", gh("vedlo/vedlo", "issues", 1667)]]);
+  // Glued, `owner/repo`, with adjectives between, in a list.
+  assert.deepEqual(hrefs("vedlo#1667"), [["vedlo#1667", gh("vedlo/vedlo", "issues", 1667)]]);
+  assert.deepEqual(hrefs("agent-browser#433"), [["agent-browser#433", gh("agentwatch-sh/agent-browser", "issues", 433)]]);
+  assert.deepEqual(hrefs("vedlo/vedlo PR #3"), [["#3", gh("vedlo/vedlo", "pull", 3)]]);
+  assert.deepEqual(hrefs("vedlo/vedlo PR #3", ctx), [], "unknown: as before");
+  assert.deepEqual(hrefs("agent-browser draft PR #433"), [["#433", gh("agentwatch-sh/agent-browser", "pull", 433)]]);
+  assert.deepEqual(hrefs("agent-browser's new PR #433"), [["#433", gh("agentwatch-sh/agent-browser", "pull", 433)]]);
+  assert.deepEqual(hrefs("agent-browser PRs #433 and #434"),
+    [["#433", gh("agentwatch-sh/agent-browser", "pull", 433)], ["#434", gh("agentwatch-sh/agent-browser", "pull", 434)]]);
+  assert.deepEqual(hrefs("vedlo #1667 and agent-browser PR #433"),
+    [["#1667", gh("vedlo/vedlo", "issues", 1667)], ["#433", gh("agentwatch-sh/agent-browser", "pull", 433)]]);
+  // The other rules stay: behind punctuation or a verb, the mark may be in either repo.
+  assert.deepEqual(hrefs("agent-browser (#433)"), []);
+  assert.deepEqual(hrefs("agent-browser fixes #12"), []);
+  // A name that several repos have: the board repo owner's one, else none.
+  assert.deepEqual(hrefs("docs #3"), [["#3", gh("agentwatch-sh/docs", "issues", 3)]]);
+  assert.deepEqual(hrefs("tools #3"), []);
+  assert.deepEqual(hrefs("AsyncAlchemist/tools #3"), [["#3", gh("AsyncAlchemist/tools", "issues", 3)]], "`owner/repo` is one repo");
+  // Words that the rules read as words keep their meaning.
+  assert.deepEqual(hrefs("review #2"), []);
+  assert.deepEqual(hrefs("test PR #3"), []);
+  assert.deepEqual(hrefs("item 4 and #5"), []);
+  assert.deepEqual(hrefs("fixes #3"), [["#3", gh("agentwatch-sh/agentwatch", "issues", 3)]]);
+  assert.deepEqual(hrefs("the PR #4"), [["#4", gh("agentwatch-sh/agentwatch", "pull", 4)]]);
+  assert.deepEqual(hrefs("merge request #5"), [["#5", gh("agentwatch-sh/agentwatch", "pull", 5)]]);
+  assert.deepEqual(hrefs("x-org/review #2"), [["#2", gh("x-org/review", "issues", 2)]], "`owner/repo` of such a repo still names it");
+  // A word not on the list keeps the rules before.
+  for (const text of ["dark-mode PR #7", "step #3", "option #2", "release #3", "CI run #42", "the #1 priority", "Scotty PR #117"]) {
+    assert.deepEqual(hrefs(text), [], text);
+  }
+  assert.deepEqual(hrefs("vedlo/vedlo#1720"), [["vedlo/vedlo#1720", gh("vedlo/vedlo", "issues", 1720)]]);
+  // No list (no answer yet, or an old server): as before.
+  for (const text of ["agent-browser PR #433", "chrome-extension PR #71", "vedlo #1667", "Scotty PR #117", "provisioner PR #4"]) {
+    assert.deepEqual(hrefs(text, ctx), [], text);
+    assert.deepEqual(hrefs(text, { ...ctx, known: null }), [], text);
+  }
+  // No GitHub repo of the board: no mark links, a known name neither.
+  assert.deepEqual(hrefs("agent-browser PR #433", { ...box, github: null }), []);
+  // The index takes only well-formed entries.
+  assert.equal(knownRepoIndex(null), null);
+  assert.equal(knownRepoIndex({ repos: [] }), null);
+  const index = knownRepoIndex([7, null, "x", { owner: "a/b", repo: "c" }, { owner: "-a", repo: "b" }, { owner: "a-", repo: "b" },
+    { owner: "ok", repo: ".." }, { owner: "ok", repo: "a b" }, { owner: 3, repo: "x" },
+    { owner: "ok", repo: "fine", folders: "nope" }, { owner: "ok", repo: "fine2", folders: [3, null, "a b", "x", "Good-Name"] }]);
+  assert.deepEqual([...index.keys()].sort(), ["fine", "fine2", "good-name", "ok/fine", "ok/fine2"]);
+  console.log("PASS repo refs: the repos of this box name a mark's repo");
 }
 
 // --- Rule 3: an item id of this board ----------------------------------------
@@ -257,22 +456,29 @@ assert.deepEqual(links("README.md 55e6b91 #654 age-36g", { github: null }), []);
 // the mark in bold or inline code: the plugin reads the inline nodes before.
 {
   const issues = (markdown) => links(markdown).filter((l) => l.ref === "issue").map((l) => [l.text, l.url, l.code]);
-  const runner = (n) => `https://github.com/agentwatch-sh/self-hosted-runner/issues/${n}`;
-  const own = (n) => `https://github.com/agentwatch-sh/agentwatch/issues/${n}`;
-  assert.deepEqual(issues("`self-hosted-runner` PR #13"), [["#13", runner(13), false]]);
-  assert.deepEqual(issues("**self-hosted-runner** PR #13"), [["#13", runner(13), false]]);
-  assert.deepEqual(issues("**self-hosted-runner PR** #13"), [["#13", runner(13), false]]);
-  assert.deepEqual(issues("self-hosted-runner **PR** #13"), [["#13", runner(13), false]]);
-  assert.deepEqual(issues("[self-hosted-runner](https://example.com) PR #13"), [["#13", runner(13), false]]);
+  const runner = (n, page = "issues") => `https://github.com/agentwatch-sh/self-hosted-runner/${page}/${n}`;
+  const own = (n, page = "issues") => `https://github.com/agentwatch-sh/agentwatch/${page}/${n}`;
+  assert.deepEqual(issues("`self-hosted-runner` PR #13"), [["#13", runner(13, "pull"), false]]);
+  assert.deepEqual(issues("**self-hosted-runner** PR #13"), [["#13", runner(13, "pull"), false]]);
+  assert.deepEqual(issues("**self-hosted-runner PR** #13"), [["#13", runner(13, "pull"), false]]);
+  assert.deepEqual(issues("self-hosted-runner **PR** #13"), [["#13", runner(13, "pull"), false]]);
+  assert.deepEqual(issues("[self-hosted-runner](https://example.com) PR #13"), [["#13", runner(13, "pull"), false]]);
   assert.deepEqual(issues("`self-hosted-runner`#13"), [["#13", runner(13), false]]);
   assert.deepEqual(issues("`brendan-appstart/bead-me-up-scotty`#95"), [["#95", "https://github.com/brendan-appstart/bead-me-up-scotty/issues/95", false]]);
-  assert.deepEqual(issues("self-hosted-runner PR **#13**"), [["#13", runner(13), false]]);
-  assert.deepEqual(issues("self-hosted-runner PR `#13`"), [["#13", runner(13), true]]);
-  assert.deepEqual(issues("**self-hosted-runner PR #13** and #14"), [["#13", runner(13), false], ["#14", runner(14), false]]);
+  assert.deepEqual(issues("self-hosted-runner PR **#13**"), [["#13", runner(13, "pull"), false]]);
+  assert.deepEqual(issues("self-hosted-runner PR `#13`"), [["#13", runner(13, "pull"), true]]);
+  assert.deepEqual(issues("**self-hosted-runner PR #13** and #14"), [["#13", runner(13, "pull"), false], ["#14", runner(14, "pull"), false]]);
   assert.deepEqual(issues("**Fixes** #13"), [["#13", own(13), false]]);
   assert.deepEqual(issues("**Fixed**#13"), [["#13", own(13), false]]);
   assert.deepEqual(issues("**Note:** #13"), [["#13", own(13), false]]);
-  assert.deepEqual(issues("PR `#13`"), [["#13", own(13), true]]);
+  assert.deepEqual(issues("PR `#13`"), [["#13", own(13, "pull"), true]]);
+  // The keyword, a list of numbers and `owner/repo` can stand in the nodes before.
+  assert.deepEqual(issues("**PRs** #5 and #6"), [["#5", own(5, "pull"), false], ["#6", own(6, "pull"), false]]);
+  assert.deepEqual(issues("`PR` vedlo/vedlo#3"), [["vedlo/vedlo#3", "https://github.com/vedlo/vedlo/pull/3", false]]);
+  assert.deepEqual(issues("**PR** `vedlo/vedlo`#3"), [["#3", "https://github.com/vedlo/vedlo/pull/3", false]]);
+  assert.deepEqual(issues("**review** #2"), []);
+  assert.deepEqual(issues("**review**#2"), []);
+  assert.deepEqual(issues("**item 4** and #5"), []);
   assert.deepEqual(issues("`step` #3"), []);
   assert.deepEqual(issues("`step`#3"), []);
   assert.deepEqual(issues("step `#3`"), []);
@@ -701,4 +907,77 @@ console.log("PASS remark repo refs: text, inline code, fenced code, links, table
   await source.idle();
   assert.equal(pathCalls.length, before + 2, "asked again after the backoff");
   console.log("PASS refs source: a stale answer is collected and asked again; a fresh one is not");
+}
+
+// --- The list of this box's repos: asked once; a failure waits its backoff ------
+{
+  const { KnownReposSource, retryDelay } = await import("../lib/repo-refs.ts");
+  const LIST = [{ owner: "agentwatch-sh", repo: "agent-browser", folders: ["agent-browser"] }];
+  const answer = (body) => async () => ({ ok: true, json: async () => body });
+  // One answer: the index; the source is not asked again, also not after a long time.
+  {
+    let now = 1_000;
+    let calls = 0;
+    const source = new KnownReposSource("/board/api/known-repos", { fetcher: async (url) => {
+      calls += 1;
+      assert.equal(url, "/board/api/known-repos");
+      return answer({ repos: LIST })();
+    }, now: () => now });
+    let bumps = 0;
+    source.subscribe(() => { bumps += 1; });
+    assert.equal(source.index, null, "nothing is known before the answer");
+    await source.ready;
+    assert.equal(calls, 1);
+    assert.equal(bumps, 1, "one render for the answer");
+    assert.equal(source.getVersion(), 1);
+    assert.deepEqual(findRefs("agent-browser PR #433", { ...ctx, known: source.index }).map((r) => r.href),
+      ["https://github.com/agentwatch-sh/agent-browser/pull/433"]);
+    now += 10 * 60_000;
+    for (let i = 0; i < 50; i += 1) source.request();
+    assert.equal(calls, 1, "a list that came is not asked again");
+  }
+  // The gateway's envelope (`{data: {repos}}`) and an empty list are answers too.
+  {
+    const wrapped = new KnownReposSource("/k", { fetcher: answer({ s: "ok", data: { repos: LIST } }) });
+    await wrapped.ready;
+    assert.ok(wrapped.index?.has("agent-browser"));
+    let calls = 0;
+    const empty = new KnownReposSource("/k", { fetcher: async () => { calls += 1; return answer({ repos: [] })(); }, now: () => 9e12 });
+    await empty.ready;
+    assert.equal(empty.index?.size, 0);
+    empty.request();
+    assert.equal(calls, 1, "an empty list is an answer");
+  }
+  // A failure (an error status, a throw, no list) changes nothing and waits its backoff.
+  for (const fetcher of [async () => ({ ok: false, json: async () => ({}) }), async () => { throw new Error("down"); },
+    answer({ repos: "nope" }), answer(null), answer({ data: { files: [] } })]) {
+    let now = 50_000;
+    let calls = 0;
+    let good = false;
+    const source = new KnownReposSource("/k", { fetcher: async (url) => { calls += 1; return good ? answer({ repos: LIST })() : fetcher(url); },
+      now: () => now });
+    let bumps = 0;
+    source.subscribe(() => { bumps += 1; });
+    await source.ready;
+    assert.equal(source.index, null);
+    assert.equal(bumps, 0, "a failure does not render");
+    for (let i = 0; i < 100; i += 1) source.request();
+    assert.equal(calls, 1, "no request loop inside the backoff");
+    now += retryDelay(1);
+    source.request();
+    source.request();
+    assert.equal(calls, 2, "asked again once after the backoff");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    now += retryDelay(1);
+    source.request();
+    assert.equal(calls, 2, "the second backoff is longer");
+    now += retryDelay(2);
+    good = true;
+    source.request();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(calls, 3);
+    assert.ok(source.index?.has("agent-browser"), "a later answer is used");
+    assert.equal(bumps, 1);
+  }
+  console.log("PASS known repos source: asked once, a failure waits its backoff, no request loop");
 }

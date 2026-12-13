@@ -251,7 +251,7 @@ references to repo items become links:
 - a commit SHA (7 to 40 lower-case hex characters, at least one digit and one
   letter, a whole word), `#N` and `owner/repo#N`: GitHub, in a new tab. The
   word right before `#N` (glued, or with a `PR`, `pull`, `pull request`,
-  `issue`, `bug` or `ticket` between) says which repo. No word, a lead-in
+  `merge request`, `issue`, `bug` or `ticket` between) says which repo. No word, a lead-in
   word (`fixes #9`, `tested PR #4`, `the PR #4`) or the project repo's own
   name gives the project's repo. A repo name that no English word has
   (`self-hosted-runner PR #13`: three or more parts joined by `-`) gives
@@ -263,7 +263,28 @@ references to repo items become links:
   other word (`step #3`, `provisioner PR #4`, `dark-mode PR #7`), a repo
   name behind punctuation (`self-hosted-runner (#13)`) or behind a verb
   (`self-hosted-runner approved PR #13`) gives no link: plain text never
-  points to a wrong item. `#13 and #14` stay in one repo;
+  points to a wrong item. `#13 and #14` stay in one repo.
+  A repo of this box is a name too: its GitHub name, its folder name or its
+  `owner/repo` gives that repo, also when the name may be English
+  (`agent-browser PR #433`, `provisioner PR #4`, `vedlo #1667` gives
+  `vedlo/vedlo`). A name that several of these repos have gives the one of
+  the project repo's owner, else no link. There is no other alias
+  (`Scotty PR #117` stays text).
+  The page: after `PR`, `PRs`, `pull`, `pull request` or `merge request`
+  (any case) the link opens the pull request (`/pull/N`); after `issue`,
+  `bug` or `ticket`, and with no such word, the issue (`/issues/N`; GitHub
+  forwards an issue link of a pull request to it). A list keeps its page
+  (`PRs #5 and #6`), and a keyword in it changes the page (`PR #13 and
+  issue #14`). `owner/repo#N` opens the issue unless a `PR` word stands
+  right before it. The board asks GitHub nothing: the words alone decide.
+  A word that names no GitHub item right before the mark (`review`,
+  `round`, `item`, `attempt`, `try`, `pass`, `gate`, `phase`, `part`,
+  `point`, `mail`, `comment`, `question`, `answer`, `choice`, `slide`,
+  `page`, `line`, `row`, `column`, `test`, `case`, `step`, `option`,
+  `stage`, `section`, `chapter`, `figure`, `table`, also plural) gives no
+  link, and so does a mark that ends a list of numbers such a word starts
+  (`review #2`, `item 4 and #5`). A mark with its own keyword links
+  (`review #2 and PR #3`: `#3`);
 - a repo-relative file path, with an optional `:LINE`, `~LINE` or
   `:LINE:COL` (`lib/repo-refs.ts:68`): the file link, in a new tab.
 
@@ -292,8 +313,27 @@ the wait asks it again; a context that answered is not asked again. A context
 that fails every time (a provider with no checkout of the project, or one too
 old to give links) is asked again for as long as the page is open: at most once
 per 60 s per open page, and only at a render.
-`scripts/test-repo-refs.mjs` (the rules) and `scripts/test-repo-refs-ui.mjs`
-(Playwright, 390x844) test it.
+
+The repos of this box come from the board's own server, and only when
+`SCOTTY_REPO_REFS_URL` is set: `GET /api/known-repos` (under the base path)
+answers `{"repos": [{"owner", "repo", "folders"}]}`. The server reads only
+`~/<folder>/<repo>/.git/config` of its user's home (the layout
+`~/<Owner>/<repo>`), with no network call and no `git` process. The home
+must be a folder of the server's user, never `/`. A symlink, a folder on
+another filesystem than the home (a network drive or another mount), a
+folder whose name starts with a dot, the folders a desktop guards
+(`Documents`, `Desktop`, `Library` and the like), a checkout whose `.git` is
+a file (a worktree) and a config over 64 KiB are skipped. A checkout's repo
+is its `origin` on GitHub (any `github.com` host, also an SSH alias such as
+`github.com-<account>`), else its one GitHub remote. Only `owner/repo` and
+the folder names leave the server, never a URL; they go to whoever can read
+the board (behind agentwatch, the gateway's login). A scan reads at most
+5,000 names of one folder, answers within 5 s with what it found by then,
+and is used for 60 s; while a scan still runs, no new one starts. The page
+asks for the list once; a failed answer waits the same backoff as a failed
+context.
+`scripts/test-repo-refs.mjs` (the rules), `scripts/test-known-repos.mjs` (the
+list) and `scripts/test-repo-refs-ui.mjs` (Playwright, 390x844) test it.
 
 ### Times in the viewer's zone
 

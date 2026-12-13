@@ -121,6 +121,15 @@ export function repoRefsUrl(projectId: string, kind: string): string | null {
 }
 
 /**
+ * The repos of this box (lib/known-repos.ts): the board lists them only when
+ * it links repo references (SCOTTY_REPO_REFS_URL is set). A board without a
+ * provider links no issue marks, so it reads no folder of the user.
+ */
+export function knownReposEnabled(): boolean {
+  return Boolean(process.env.SCOTTY_REPO_REFS_URL);
+}
+
+/**
  * The viewer's zone (agentwatch board age-65t): SCOTTY_VIEWER_ZONE_URL names
  * the URL that answers the zone every time on the board is shown in, and its
  * letters (lib/viewer-zone.ts). Only a path on this origin is used (the

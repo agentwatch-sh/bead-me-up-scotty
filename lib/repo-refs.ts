@@ -19,8 +19,13 @@
  *     that the words right before it name (see issueMarks): the project's
  *     repo when no word names another repo, another repo of the same owner
  *     when the word is a repo name no English word has
- *     (`self-hosted-runner PR #13`), and no link when the word may name
- *     another repo but may also be English (`step #3`, `provisioner PR #4`).
+ *     (`self-hosted-runner PR #13`), a repo of this box by its name or its
+ *     folder (`agent-browser PR #433`, `vedlo #1667`: RefContext.known), and
+ *     no link when the word may name another repo but may also be English
+ *     (`step #3`, `provisioner PR #4`) or names no GitHub item (`review #2`,
+ *     `item 4 and #5`). A `PR` word before the mark gives the pull request
+ *     page (`/pull/N`), else the issue page (`/issues/N`). The words alone
+ *     decide: the board asks GitHub nothing.
  *  3. An item id of this board links to that item.
  *
  * No lookbehind in any pattern: older Safari cannot parse it.
@@ -45,8 +50,11 @@ export interface RefContext {
   isBead?: ((id: string) => boolean) | null;
   /** The link of an item of this board. */
   beadHref?: ((id: string) => string) | null;
+  /** The repos of this box by name (knownRepoIndex), or null: then only the rules' own names. */
+  known?: KnownRepoIndex | null;
 }
 
+/** `issue`: a GitHub issue or pull request (`#N`, `owner/repo#N`); its href says which page. */
 export type RefKind = "path" | "commit" | "issue" | "bead";
 
 export interface Ref {
@@ -245,11 +253,50 @@ function collect(re: RegExp, text: string, each: (m: RegExpExecArray, start: num
 //    never sends the reader to a wrong item.
 // A mark after another one with only `,`, `and`, `or` or `&` (and a keyword)
 // between them is in the same repo: `self-hosted-runner PRs #13 and #14`.
+//
+// The repos of this box (RefContext.known: the GitHub remotes of the
+// checkouts in the user's folders, from the board's server) are names too:
+// a known repo's GitHub name, its folder name or its `owner/repo` names that
+// repo, also when the name may be English (`agent-browser PR #433`,
+// `provisioner PR #4`, `vedlo #1667` is vedlo/vedlo): the list says that the
+// repo exists. It goes before the rule of an unmistakable name, so a name
+// gets its real owner. A name that several known repos have names the one of
+// the board repo's owner, when exactly one is, else none. A word that is not
+// on the list keeps the rules above. A known name is never a word that these
+// rules read as a word (`fixes`, `the`, `PR`, `review`).
+//
+// Which page: the keyword before the mark (`PR #13`, also behind
+// punctuation, `PRs: #13`) gives the pull request page `/pull/N` for `PR`,
+// `PRs`, `pull`, `pull request` and `merge request` (any case), and the
+// issue page `/issues/N` for `issue`, `bug` and `ticket`. No keyword gives
+// the issue page: GitHub forwards an issue link of a pull request to the pull
+// request. A list keeps its page, and a keyword in it changes the page
+// (`PRs #5 and #6`; `PR #13 and issue #14`). `owner/repo#N` gives the issue
+// page unless a `PR` word stands right before it. The board asks GitHub
+// nothing: the words alone decide.
+//
+// No GitHub item: a word right before the mark that names something else
+// (NOT_ITEM_WORDS: `review #2`, `item #4`, `round #3`) gives no link, and so
+// does a mark at the end of a list of numbers that such a word starts
+// (`item 4 and #5`, `items 3, 4, #5`). A mark with its own keyword reads its
+// own words (`review #2 and PR #3`: #3 links). The keyword's page reaches over
+// an opening bracket, a colon or a dash (`PR (#13)`), never over a comma
+// (`Before the PR, #13 must close` gives the issue page).
 
 type GithubRepo = { owner: string; repo: string };
 /** The repo an issue mark links into; null: the mark stays text. */
 type IssueRepo = GithubRepo | null;
 type IsBead = ((id: string) => boolean) | null;
+/** The GitHub page of a mark: the issue page or the pull request page. */
+type IssueKind = "issues" | "pull";
+/** The repos of this box by lower-case name: a GitHub name, a folder name or `owner/repo` (see knownRepoIndex). */
+export type KnownRepoIndex = ReadonlyMap<string, readonly GithubRepo[]>;
+/** What the rules read besides the text: the board's repo, its item ids and the repos of this box. */
+interface Rules {
+  github: GithubRepo;
+  isBead: IsBead;
+  known: KnownRepoIndex | null;
+}
 /** A word of the text and where it starts. */
 type Word = { word: string; start: number };
 
@@ -299,7 +346,18 @@ const COMPOUND_TAILS = wordSet(`
   fixes term scale way ways less issue issues request requests review reviews wanted needed info bug bugs work
 `);
 const COMPOUND_JOINS = wordSet("to of in by and or not it the an for on at with from as per vs than into");
-const ISSUE_KEYWORDS = wordSet("pr prs pull pulls pull-request pull-requests issue issues bug bugs ticket tickets");
+const ISSUE_KEYWORDS = wordSet(`
+  pr prs pull pulls pull-request pull-requests merge-request merge-requests issue issues bug bugs ticket tickets
+`);
+/** Keywords of the pull request page; `merge` is the first word of `merge request`. The others give the issue page. */
+const PULL_KEYWORDS = wordSet("pr prs pull pulls pull-request pull-requests merge merge-request merge-requests");
+/** Words that name no GitHub item: no link for `#N` right after one, or at the end of a list of numbers one starts. */
+const NOT_ITEM_WORDS = wordSet(`
+  review reviews round rounds item items attempt attempts try tries pass passes gate gates phase phases part parts
+  point points mail mails comment comments question questions answer answers choice choices slide slides page pages
+  line lines row rows column columns test tests case cases step steps option options stage stages section sections
+  chapter chapters figure figures table tables
+`);
 
 // The space between a name, a keyword and the mark (a soft line break is a space).
 const GAP_CHAR_RE = /[ \t\u00a0\r\n]/;
@@ -307,15 +365,98 @@ const GAP_CHAR_RE = /[ \t\u00a0\r\n]/;
 const WORD_CHAR_RE = /[A-Za-z0-9._\/-]/;
 // Punctuation between a repo name and a mark: `name (#13)`, `name: #13`, `name - #13`.
 const PUNCT_CHAR_RE = /[()[\]:,;\u2013\u2014-]/;
+// Punctuation between a keyword and the mark that keeps the keyword's page (`PR: #13`, `PR (#13)`,
+// `PR - #13`); a `,`, `;` or a closing bracket ends it (`Before the PR, #13 must close`).
+const KIND_PUNCT_CHAR_RE = /[([:\u2013\u2014-]/;
 /** Longest word read before a mark; a longer run is no name. */
 const MAX_WORD_LENGTH = 200;
 /** Most characters of the text before a run (the Markdown nodes before it) read for a name. */
 const MAX_LEAD_LENGTH = 300;
+// A keyword in the gap between two marks of one list (`#13 and issue #14`).
+const GAP_SPACE = "[ \\t\\u00a0\\r\\n]";
+const GAP_KEYWORD = `(?:prs?|pulls?|(?:pull|merge)(?:-|${GAP_SPACE}+)requests?|issues?|bugs?|tickets?)`;
 // What may stand between two marks of one list: `#13, #14`, `#13 and PR #14`.
-const LIST_GAP_RE =
-  /^[ \t\u00a0\r\n]*(?:,[ \t\u00a0\r\n]*(?:(?:and|or)[ \t\u00a0\r\n]+)?|(?:and|or|&)[ \t\u00a0\r\n]+)?(?:(?:prs?|pulls?|pull[ \t\u00a0\r\n]+requests?|issues?)[ \t\u00a0\r\n]+)?$/i;
+const LIST_GAP_RE = new RegExp(
+  `^${GAP_SPACE}*(?:,${GAP_SPACE}*(?:(?:and|or)${GAP_SPACE}+)?|(?:and|or|&)${GAP_SPACE}+)?(?:${GAP_KEYWORD}${GAP_SPACE}+)?$`, "i");
+// The keyword at the end of such a gap.
+const GAP_KEYWORD_RE = new RegExp(`(?:^|[^A-Za-z0-9_-])(${GAP_KEYWORD})${GAP_SPACE}+$`, "i");
 const NAME_SHAPE_RE = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+$/;
 const SLUG_REPO_RE = /^[A-Za-z0-9_-]{1,100}$/;
+/** Most repos read from the list of this box's repos. */
+export const MAX_KNOWN_REPOS = 2000;
+/** Most words read back over a list of numbers (`items 3, 4, 5 and #6`). */
+const MAX_LIST_WORDS = 12;
+// What stands between the numbers of a list, besides `and` and `or`.
+const LIST_SEP_RE = /[ \t\u00a0\r\n,&]/;
+
+/** The page of a keyword (`PR`, `issue`; `merge` of `merge request`). */
+const keywordKind = (keyword: string): IssueKind =>
+  PULL_KEYWORDS.has(keyword.toLowerCase().replace(/[ \t\u00a0\r\n]+/g, "-").replace(/-requests?$/, "")) ? "pull" : "issues";
+
+/** The page that a keyword at the end of a list's gap gives, or null: the list keeps its page. */
+function gapKind(gap: string): IssueKind | null {
+  const m = GAP_KEYWORD_RE.exec(gap);
+  return m ? keywordKind(m[1]) : null;
+}
+
+/** The GitHub page of mark `n` in `repo`. */
+const itemHref = (repo: GithubRepo, kind: IssueKind, n: string) =>
+  `https://github.com/${repo.owner}/${repo.repo}/${kind}/${n}`;
+
+const sameRepo = (a: GithubRepo, b: GithubRepo) =>
+  a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
+
+/**
+ * True for a name that may find a known repo: two or more characters with a
+ * letter, never a word that these rules read as a word (a lead-in word, a
+ * determiner, a keyword, a word of no GitHub item) and never a commit.
+ */
+function knownName(lower: string): boolean {
+  return lower.length >= 2 && REPO_RE.test(lower) && /[a-z]/.test(lower) && /^[a-z0-9]/.test(lower)
+    && !LEAD_WORDS.has(lower) && !ITEM_WORDS.has(lower) && !STATE_WORDS.has(lower) && !ISSUE_KEYWORDS.has(lower)
+    && !PULL_KEYWORDS.has(lower) && !NOT_ITEM_WORDS.has(lower) && !/^requests?$/.test(lower)
+    && !(/^[0-9a-f]{7,40}$/.test(lower) && /[0-9]/.test(lower));
+}
+
+/**
+ * The index of this box's repos from the board server's list
+ * (`[{owner, repo, folders}]`, lib/known-repos.ts), or null for no list. Each
+ * repo is found by `owner/repo`, by its GitHub name and by each folder name.
+ */
+export function knownRepoIndex(list: unknown): KnownRepoIndex | null {
+  if (!Array.isArray(list)) return null;
+  const index = new Map<string, GithubRepo[]>();
+  const add = (key: string, repo: GithubRepo) => {
+    const hits = index.get(key) ?? [];
+    if (!hits.some((hit) => sameRepo(hit, repo))) hits.push(repo);
+    index.set(key, hits);
+  };
+  for (const entry of list.slice(0, MAX_KNOWN_REPOS)) {
+    if (!entry || typeof entry !== "object") continue;
+    const { owner, repo, folders } = entry as Record<string, unknown>;
+    if (typeof owner !== "string" || typeof repo !== "string") continue;
+    const slug = parseGithubSlug(`${owner}/${repo}`);
+    if (!slug || slug.owner.endsWith("-")) continue;
+    add(`${slug.owner}/${slug.repo}`.toLowerCase(), slug);
+    const names = [slug.repo, ...(Array.isArray(folders) ? folders.slice(0, 50) : [])];
+    for (const name of names) {
+      if (typeof name !== "string") continue;
+      const lower = name.toLowerCase();
+      if (knownName(lower)) add(lower, slug);
+    }
+  }
+  return index;
+}
+
+/** The known repo that `key` (a name or `owner/repo`) names, or undefined; the board's repo is `github` itself. */
+function knownRepo(key: string, c: Rules): GithubRepo | undefined {
+  const hits = c.known?.get(key.toLowerCase());
+  if (!hits || hits.length === 0) return undefined;
+  const owner = c.github.owner.toLowerCase();
+  const pick = hits.length === 1 ? hits : hits.filter((hit) => hit.owner.toLowerCase() === owner);
+  if (pick.length !== 1) return undefined;
+  return sameRepo(pick[0], c.github) ? c.github : pick[0];
+}
 
 /**
  * True for a repo name that no English word has: a letter first, then three
@@ -345,11 +486,13 @@ function ownerName(owner: string): boolean {
 
 /**
  * The repo that a name certainly is, else undefined: the board repo's own
- * name, an unmistakable repo name (of the board repo's owner), or
- * `owner/repo` with the board repo's owner, or with an owner (ownerName) and
- * a repo (otherRepoName) that no English word, acronym or folder has.
+ * name, a known repo of this box (its name, folder or `owner/repo`), an
+ * unmistakable repo name (of the board repo's owner), or `owner/repo` with
+ * the board repo's owner, or with an owner (ownerName) and a repo
+ * (otherRepoName) that no English word, acronym or folder has.
  */
-function namedRepo(name: string, github: GithubRepo): GithubRepo | undefined {
+function namedRepo(name: string, c: Rules): GithubRepo | undefined {
+  const github = c.github;
   if (name.includes("/")) {
     const parts = name.split("/");
     if (parts.length !== 2) return undefined;
@@ -358,9 +501,13 @@ function namedRepo(name: string, github: GithubRepo): GithubRepo | undefined {
     if (owner.toLowerCase() === github.owner.toLowerCase()) {
       return repo.toLowerCase() === github.repo.toLowerCase() ? github : { owner, repo };
     }
+    const known = knownRepo(name, c);
+    if (known) return known;
     return ownerName(owner) && otherRepoName(repo) ? { owner, repo } : undefined;
   }
   if (name.toLowerCase() === github.repo.toLowerCase()) return github;
+  const known = knownRepo(name, c);
+  if (known) return known;
   return otherRepoName(name) ? { owner: github.owner, repo: name } : undefined;
 }
 
@@ -397,27 +544,73 @@ function wordBeforeGap(text: string, end: number): Word | null {
 const punctOnly = (word: string) => /^[._-]+$/.test(word);
 
 /** The repo that the word before a mark names; `keyword`: a `PR` or an `issue` stands between them. */
-function wordRepo(text: string, w: Word, keyword: boolean, github: GithubRepo, isBead: IsBead): IssueRepo {
+function wordRepo(text: string, w: Word, keyword: boolean, c: Rules): IssueRepo {
+  const github = c.github;
   const name = cleanWord(w.word);
   // A number, or a word that punctuation ends (`done.`): no name.
   if (!/[A-Za-z]/.test(name) || !/[A-Za-z0-9]$/.test(name)) return github;
   // A person (`@alice PR #14`), a commit or an item of this board, listed before the mark.
   if (w.start > 0 && text[w.start - 1] === "@") return github;
-  if ((/^[0-9a-f]{7,40}$/.test(name) && /[0-9]/.test(name) && /[a-f]/.test(name)) || isBead?.(name)) return github;
-  const named = namedRepo(name, github);
+  if ((/^[0-9a-f]{7,40}$/.test(name) && /[0-9]/.test(name) && /[a-f]/.test(name)) || c.isBead?.(name)) return github;
+  const named = namedRepo(name, c);
   if (named) return named;
   const lower = name.toLowerCase();
   if (!name.includes("/") && (LEAD_WORDS.has(lower) || (keyword && ITEM_WORDS.has(lower)))) return github;
   return null;
 }
 
-/** The keyword that `w` is (`PR`, `issue`; the `pull` of `pull request`), or null. */
+/** The keyword that `w` is (`PR`, `issue`; the `pull` of `pull request`, the `merge` of `merge request`), or null. */
 function keywordAt(text: string, w: Word): Word | null {
   if (/^requests?$/i.test(w.word)) {
-    const pull = wordBeforeGap(text, w.start);
-    return pull && /^pull$/i.test(pull.word) ? pull : null;
+    const first = wordBeforeGap(text, w.start);
+    return first && /^(?:pull|merge)$/i.test(first.word) ? first : null;
   }
   return ISSUE_KEYWORDS.has(w.word.toLowerCase()) ? w : null;
+}
+
+/**
+ * The page of a mark (or an `owner/repo#N`) at `at`: the keyword right
+ * before it, also behind an opening bracket, a colon or a dash (`PR #13`,
+ * `PR: #13`, `PR (#13)`, `PR - #13`); no keyword gives the issue page. A
+ * comma, a semicolon or a closing bracket ends the keyword's reach
+ * (`Merged the PR, vedlo/vedlo#12 tracks the bug`: the issue page).
+ */
+function kindBefore(text: string, at: number): IssueKind {
+  const p = gapStart(text, at);
+  let w = p < at ? wordBefore(text, p) : null;
+  if (!w || punctOnly(w.word)) {
+    let q = p;
+    while (q > 0 && p - q < 3 && KIND_PUNCT_CHAR_RE.test(text[q - 1])) q -= 1;
+    w = q < p && !PUNCT_CHAR_RE.test(text[q - 1] ?? "") ? wordBefore(text, gapStart(text, q)) : null;
+  }
+  const keyword = w ? keywordAt(text, w) : null;
+  return keyword ? keywordKind(keyword.word) : "issues";
+}
+
+/**
+ * True when the mark at `hash` names no GitHub item: a word of
+ * NOT_ITEM_WORDS right before it (`review #2`), or one that starts a list of
+ * numbers that ends at the mark (`item 4 and #5`, `items 3, 4, #5`). The
+ * list is read back over numbers, `,`, `&`, `and` and `or` only, at most
+ * MAX_LIST_WORDS words.
+ */
+function nonItemMark(text: string, hash: number): boolean {
+  const at = gapStart(text, hash);
+  const direct = at < hash ? wordBefore(text, at) : null;
+  if (direct && NOT_ITEM_WORDS.has(direct.word.toLowerCase())) return true;
+  let p = hash;
+  let numbers = 0;
+  for (let i = 0; i < MAX_LIST_WORDS; i += 1) {
+    while (p > 0 && hash - p < MAX_LEAD_LENGTH && LIST_SEP_RE.test(text[p - 1])) p -= 1;
+    const w = wordBefore(text, p);
+    if (!w) return false;
+    const lower = w.word.toLowerCase();
+    if (/^\d{1,9}$/.test(w.word)) numbers += 1;
+    else if (lower !== "and" && lower !== "or") return numbers > 0 && NOT_ITEM_WORDS.has(lower);
+    p = w.start;
+    if (p > 0 && text[p - 1] === "#") p -= 1;
+  }
+  return false;
 }
 
 // The functions below read backwards from a mark. `depth` counts the steps
@@ -430,15 +623,16 @@ function keywordAt(text: string, w: Word): Word | null {
  * repo, unless an unmistakable repo name or `owner/repo` stands behind the
  * punctuation (`self-hosted-runner (#13)`): then no link.
  */
-function behindPunctuation(text: string, at: number, github: GithubRepo, isBead: IsBead, depth: number): IssueRepo {
+function behindPunctuation(text: string, at: number, c: Rules, depth: number): IssueRepo {
+  const github = c.github;
   let p = at;
   while (p > 0 && at - p < 3 && PUNCT_CHAR_RE.test(text[p - 1])) p -= 1;
   if (p === at || depth >= 2) return github;
   const w = wordBefore(text, gapStart(text, p));
   if (!w) return github;
   const keyword = keywordAt(text, w);
-  if (keyword) return repoBeforeKeyword(text, keyword, github, isBead, depth + 1);
-  const named = namedRepo(cleanWord(w.word), github);
+  if (keyword) return repoBeforeKeyword(text, keyword, c, depth + 1);
+  const named = namedRepo(cleanWord(w.word), c);
   return named && named !== github ? null : github;
 }
 
@@ -451,7 +645,8 @@ function behindPunctuation(text: string, at: number, github: GithubRepo, isBead:
  * (`self-hosted-runner approved PR #13`, `self-hosted-runner: fixed in #13`)
  * the mark may be in either repo: no link. Else the board's repo.
  */
-function lookBack(text: string, w: Word, github: GithubRepo, isBead: IsBead, depth: number): IssueRepo {
+function lookBack(text: string, w: Word, c: Rules, depth: number): IssueRepo {
+  const github = c.github;
   let cur = w;
   let adjectives = true;
   for (let i = 0; i < 2; i += 1) {
@@ -461,9 +656,9 @@ function lookBack(text: string, w: Word, github: GithubRepo, isBead: IsBead, dep
     const back = wordBeforeGap(text, cur.start);
     if (!back || punctOnly(back.word)) {
       // Punctuation: a repo name behind it (`self-hosted-runner, the PR #13`) may own the mark.
-      return behindPunctuation(text, gapStart(text, cur.start), github, isBead, depth + 1) === github ? github : null;
+      return behindPunctuation(text, gapStart(text, cur.start), c, depth + 1) === github ? github : null;
     }
-    const named = namedRepo(cleanWord(back.word), github);
+    const named = namedRepo(cleanWord(back.word), c);
     if (named) return named === github || adjectives ? named : null;
     cur = back;
   }
@@ -471,42 +666,45 @@ function lookBack(text: string, w: Word, github: GithubRepo, isBead: IsBead, dep
 }
 
 /** The repo that `w`, the word before a mark (or before its keyword), names; a lead-in word is read further back. */
-function repoOfWord(text: string, w: Word, keyword: boolean, github: GithubRepo, isBead: IsBead, depth: number): IssueRepo {
-  const repo = wordRepo(text, w, keyword, github, isBead);
-  return repo === github && leadIn(cleanWord(w.word).toLowerCase()) ? lookBack(text, w, github, isBead, depth) : repo;
+function repoOfWord(text: string, w: Word, keyword: boolean, c: Rules, depth: number): IssueRepo {
+  const repo = wordRepo(text, w, keyword, c);
+  return repo === c.github && leadIn(cleanWord(w.word).toLowerCase()) ? lookBack(text, w, c, depth) : repo;
 }
 
 /** The repo of a mark after a keyword (`PR`, `issue`): the word before the keyword says. */
-function repoBeforeKeyword(text: string, keyword: Word, github: GithubRepo, isBead: IsBead, depth: number): IssueRepo {
+function repoBeforeKeyword(text: string, keyword: Word, c: Rules, depth: number): IssueRepo {
   const at = gapStart(text, keyword.start);
   const name = at < keyword.start ? wordBefore(text, at) : null;
-  if (!name || punctOnly(name.word)) return behindPunctuation(text, at, github, isBead, depth);
-  return repoOfWord(text, name, true, github, isBead, depth);
+  if (!name || punctOnly(name.word)) return behindPunctuation(text, at, c, depth);
+  return repoOfWord(text, name, true, c, depth);
 }
 
 /** The repo of the mark at `hash`, which follows a space, punctuation or the start. */
-function repoBeforeSpace(text: string, hash: number, github: GithubRepo, isBead: IsBead): IssueRepo {
+function repoBeforeSpace(text: string, hash: number, c: Rules): IssueRepo {
   const at = gapStart(text, hash);
   const w = at < hash ? wordBefore(text, at) : null;
-  if (!w || punctOnly(w.word)) return behindPunctuation(text, at, github, isBead, 0);
+  if (!w || punctOnly(w.word)) return behindPunctuation(text, at, c, 0);
   const keyword = keywordAt(text, w);
-  return keyword ? repoBeforeKeyword(text, keyword, github, isBead, 0) : repoOfWord(text, w, false, github, isBead, 0);
+  return keyword ? repoBeforeKeyword(text, keyword, c, 0) : repoOfWord(text, w, false, c, 0);
 }
 
 /**
- * The repo of a mark glued to a name (`self-hosted-runner#13`), and where
- * the link starts. A name in the Markdown node before (before `offset`:
- * `**Fixed**#13`) is read as a word before a space, and only the mark links.
+ * The repo of a mark glued to a name (`self-hosted-runner#13`), where the
+ * link starts, and where the name starts (`from`). A name in the Markdown
+ * node before (before `offset`: `**Fixed**#13`) is read as a word before a
+ * space, and only the mark links.
  */
-function repoGlued(text: string, hash: number, offset: number, github: GithubRepo, isBead: IsBead): { start: number; repo: IssueRepo } {
+function repoGlued(text: string, hash: number, offset: number, c: Rules):
+  { start: number; from: number; repo: IssueRepo; nonItem: boolean } {
   let s = hash;
   while (s > 0 && hash - s < MAX_WORD_LENGTH && /[A-Za-z0-9._-]/.test(text[s - 1])) s -= 1;
   // Part of a slug (`owner/repo#N` is the qualified rule's), a path, a mention or a longer run.
-  if (s > 0 && /[A-Za-z0-9._\/@-]/.test(text[s - 1])) return { start: s, repo: null };
+  if (s > 0 && /[A-Za-z0-9._\/@-]/.test(text[s - 1])) return { start: s, from: s, repo: null, nonItem: false };
   const word: Word = { word: text.slice(s, hash), start: s };
-  if (s < offset) return { start: hash, repo: repoOfWord(text, word, false, github, isBead, 0) };
-  if (isBead?.(word.word) || !/^[A-Za-z0-9]/.test(word.word)) return { start: s, repo: null };
-  return { start: s, repo: namedRepo(word.word, github) ?? null };
+  const nonItem = NOT_ITEM_WORDS.has(word.word.toLowerCase());
+  if (s < offset) return { start: hash, from: s, repo: nonItem ? null : repoOfWord(text, word, false, c, 0), nonItem };
+  if (c.isBead?.(word.word) || !/^[A-Za-z0-9]/.test(word.word)) return { start: s, from: s, repo: null, nonItem };
+  return { start: s, from: s, repo: namedRepo(word.word, c) ?? null, nonItem };
 }
 
 /** The repo of an `owner/repo#N` match of QUALIFIED_ISSUE_RE, or null. */
@@ -522,7 +720,7 @@ function qualifiedRepo(m: RegExpExecArray): GithubRepo | null {
  * (the Markdown nodes before it), read only for the words before a mark and
  * for a list that started there (`**self-hosted-runner PR #13** and #14`).
  */
-function issueMarks(text: string, lead: string, github: GithubRepo, isBead: IsBead): Candidate[] {
+function issueMarks(text: string, lead: string, c: Rules): Candidate[] {
   const before = lead.slice(-MAX_LEAD_LENGTH);
   const full = before + text;
   const offset = before.length;
@@ -534,7 +732,8 @@ function issueMarks(text: string, lead: string, github: GithubRepo, isBead: IsBe
     if (repo) qualified.set(start + m[0].length - m[1].length, { start, repo });
   });
   const out: Candidate[] = [];
-  let prev: { end: number; repo: IssueRepo } | null = null;
+  // `nonItem`: the mark is no GitHub item (`review #2`); a list goes on with that, unless a keyword starts a new item.
+  let prev: { end: number; repo: IssueRepo; kind: IssueKind; nonItem: boolean } | null = null;
   let url = 0;
   HASH_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
@@ -546,31 +745,48 @@ function issueMarks(text: string, lead: string, github: GithubRepo, isBead: IsBe
     if (url < urls.length && urls[url][0] <= hash) continue;
     const named = qualified.get(end);
     if (named) {
-      prev = { end, repo: named.repo };
+      const kind = kindBefore(full, named.start);
+      prev = { end, repo: named.repo, kind, nonItem: false };
       // `owner/repo` in the node before (`` `owner/repo`#13 ``): the qualified rule reads only this text, so the mark links here.
       if (named.start < offset && hash >= offset) {
         out.push({ kind: "issue", start: hash - offset, end: end - offset, priority: PRIORITY.issue,
-          href: `https://github.com/${named.repo.owner}/${named.repo.repo}/issues/${m[1]}` });
+          href: itemHref(named.repo, kind, m[1]) });
       }
       continue;
     }
     const ch = hash > 0 ? full[hash - 1] : "";
     let start = hash;
     let repo: IssueRepo;
+    let kind: IssueKind;
+    let nonItem = false;
     if (/[A-Za-z0-9]/.test(ch)) {
-      const glued = repoGlued(full, hash, offset, github, isBead);
+      const glued = repoGlued(full, hash, offset, c);
       start = glued.start;
       repo = glued.repo;
+      nonItem = glued.nonItem;
+      kind = kindBefore(full, glued.from);
     } else if (/[_&#\/.-]/.test(ch)) {
       continue; // `x/#12`, `&#38;`, `##12`: part of a longer token
     } else {
       const gap: string = prev ? full.slice(prev.end, hash) : "";
-      repo = prev && gap && gap.length <= 40 && LIST_GAP_RE.test(gap) ? prev.repo : repoBeforeSpace(full, hash, github, isBead);
+      const list: boolean = prev !== null && gap !== "" && gap.length <= 40 && LIST_GAP_RE.test(gap);
+      const gapKeyword: IssueKind | null = list ? gapKind(gap) : null;
+      if (prev && list && !(prev.nonItem && gapKeyword)) {
+        // A list: the repo of its first mark, and its page unless a keyword in the gap names another.
+        repo = prev.repo;
+        kind = gapKeyword ?? prev.kind;
+        nonItem = prev.nonItem;
+      } else {
+        // A mark of its own; also after a mark of no GitHub item with a keyword between (`review #2 and PR #3`).
+        nonItem = nonItemMark(full, hash);
+        repo = nonItem ? null : repoBeforeSpace(full, hash, c);
+        kind = kindBefore(full, hash);
+      }
     }
-    prev = { end, repo };
+    prev = { end, repo, kind, nonItem };
     if (!repo || hash < offset) continue;
     out.push({ kind: "issue", start: start - offset, end: end - offset, priority: start < hash ? PRIORITY.qualified : PRIORITY.issue,
-      href: `https://github.com/${repo.owner}/${repo.repo}/issues/${m[1]}` });
+      href: itemHref(repo, kind, m[1]) });
   }
   return out;
 }
@@ -591,11 +807,13 @@ export function findRefs(text: string, ctx: RefContext, unknown?: Set<string>, b
   const isBead = ctx.isBead ?? null;
 
   if (github) {
+    const lead = typeof before === "string" ? before.slice(-MAX_LEAD_LENGTH) : "";
     collect(QUALIFIED_ISSUE_RE, text, (m, start) => {
       const repo = qualifiedRepo(m);
       if (!repo) return;
+      // The issue page, unless a `PR` word stands right before it (`PR owner/repo#N`).
       found.push({ kind: "issue", start, end: start + m[0].length - m[1].length, priority: PRIORITY.qualified,
-        href: `https://github.com/${repo.owner}/${repo.repo}/issues/${m[4]}` });
+        href: itemHref(repo, kindBefore(lead + text, lead.length + start), m[4]) });
     });
     collect(SHA_RE, text, (m, start) => {
       const sha = m[2];
@@ -603,7 +821,7 @@ export function findRefs(text: string, ctx: RefContext, unknown?: Set<string>, b
       found.push({ kind: "commit", start, end: start + sha.length, priority: PRIORITY.commit,
         href: `https://github.com/${github.owner}/${github.repo}/commit/${sha}` });
     });
-    found.push(...issueMarks(text, typeof before === "string" ? before : "", github, isBead));
+    found.push(...issueMarks(text, lead, { github, isBead, known: ctx.known ?? null }));
   }
 
   if (isBead && ctx.beadHref) {
@@ -976,4 +1194,80 @@ export function sourceRefContext(
     isStale: files ? source.isStale : null,
     fileHref: files ? source.fileHref : null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// The repos of this box: the board's own server lists them.
+// ---------------------------------------------------------------------------
+// `GET <url>` (the board's route app/api/known-repos, lib/known-repos.ts)
+// answers `{repos: [{owner, repo, folders}]}`: the GitHub remotes of the
+// checkouts in the user's folders. The source asks once when it is made. A
+// failed answer (an error status, no answer, no list) changes nothing on
+// screen and waits its backoff (retryDelay); request(), which the renderer
+// calls after every render, asks again once the backoff has passed. A list
+// that came is not asked again during the page's life: an empty list too.
+
+export interface KnownReposSourceOptions {
+  fetcher: Fetcher;
+  now?: () => number;
+}
+
+export class KnownReposSource {
+  readonly url: string;
+  /** The index of the list, or null before an answer. */
+  index: KnownRepoIndex | null = null;
+  /** Settles after the first answer (or its failure). */
+  readonly ready: Promise<void>;
+  private asking = false;
+  private failures: { count: number; at: number } | null = null;
+  private readonly fetcher: Fetcher;
+  private readonly now: () => number;
+  private readonly listeners = new Set<() => void>();
+  private version = 0;
+
+  constructor(url: string, options: KnownReposSourceOptions) {
+    this.url = url;
+    this.fetcher = options.fetcher;
+    this.now = options.now ?? (() => Date.now());
+    this.ready = this.ask();
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  getVersion = (): number => this.version;
+
+  /** Ask again after a failure, once its backoff has passed; else nothing. */
+  request(): void {
+    const failed = this.failures;
+    if (this.index || this.asking || !failed || this.now() - failed.at < retryDelay(failed.count)) return;
+    void this.ask();
+  }
+
+  private async ask(): Promise<void> {
+    this.asking = true;
+    let index: KnownRepoIndex | null = null;
+    try {
+      const res = await this.fetcher(this.url);
+      if (res.ok) {
+        const body = (await res.json()) as Record<string, unknown> | null;
+        const inner = body && typeof body === "object" && body.data && typeof body.data === "object" ? body.data : body;
+        index = inner && typeof inner === "object" ? knownRepoIndex((inner as Record<string, unknown>).repos) : null;
+      }
+    } catch {
+      index = null;
+    }
+    this.asking = false;
+    if (!index) {
+      // Nothing changed: no render. Asked again after the backoff.
+      this.failures = { count: (this.failures?.count ?? 0) + 1, at: this.now() };
+      return;
+    }
+    this.failures = null;
+    this.index = index;
+    this.version += 1;
+    for (const listener of this.listeners) listener();
+  }
 }

@@ -25,6 +25,7 @@ const description = [
   "The fix is in agentwatch/daemon/no_dump.py:68 and `README.md`, commit 55e6b91, issue #654,",
   "upstream brendan-appstart/bead-me-up-scotty#95, blocked by other-1x2.",
   "Merged in self-hosted-runner PR #13 (another repo of the owner), not step #3.",
+  "The browser fix is agent-browser PR #433 (a repo of this box); review #2 found nothing.",
   "Not links: agentwatch/daemon/gone.py:3, the decade began, and deadbeef inside x55e6b91.",
   "",
   "```",
@@ -52,9 +53,13 @@ const beads = [
   bead("ask-1", "A question", { labels: ["human", "question"], metadata: { "scotty.choices": { version: 2, questions: [question] } } }),
 ];
 
+// The board's list of this box's repos (app/api/known-repos).
+const KNOWN = { repos: [{ owner: "agentwatch-sh", repo: "agent-browser", folders: ["agent-browser"] }] };
+
 const browser = await chromium.launch({ executablePath: process.env.SCOTTY_BROWSER_EXECUTABLE || undefined });
 const errors = [];
 const asked = [];
+const knownAsked = [];
 try {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
   const page = await context.newPage();
@@ -70,6 +75,11 @@ try {
     }
     return route.fulfill({ json: {} });
   });
+  await page.route("**/api/known-repos", (route) => {
+    assert.equal(route.request().method(), "GET", "the list is only read");
+    knownAsked.push(route.request().url());
+    return route.fulfill({ json: KNOWN });
+  });
   await page.route(`**${PROVIDER}**`, (route) => {
     const url = new URL(route.request().url());
     assert.equal(route.request().method(), "GET", "the provider is only read");
@@ -82,6 +92,10 @@ try {
   await page.goto(`${base}/p/demo?bead=refs-1`);
   const dialog = page.getByRole("dialog");
   await dialog.locator('a[data-repo-ref="path"]', { hasText: "agentwatch/daemon/no_dump.py:68" }).waitFor();
+  // The list of this box's repos comes on its own; its links follow it.
+  await dialog.locator('a[data-repo-ref="issue"]', { hasText: "#433" }).waitFor();
+  assert.equal(knownAsked.length, 1, "the list is asked once per page");
+  assert.equal(new URL(knownAsked[0]).pathname, `${basePath}/api/known-repos`, "under the base path");
 
   const links = await dialog.locator("a[data-repo-ref]").evaluateAll((as) => as.map((a) => ({
     kind: a.getAttribute("data-repo-ref"), text: a.textContent, href: a.getAttribute("href"), target: a.getAttribute("target"),
@@ -94,7 +108,8 @@ try {
     { kind: "issue", text: "#654", href: "https://github.com/agentwatch-sh/agentwatch/issues/654", target: "_blank", code: false },
     { kind: "issue", text: "brendan-appstart/bead-me-up-scotty#95", href: "https://github.com/brendan-appstart/bead-me-up-scotty/issues/95", target: "_blank", code: false },
     { kind: "bead", text: "other-1x2", href: `${basePath}/p/demo?bead=other-1x2`, target: null, code: false },
-    { kind: "issue", text: "#13", href: "https://github.com/agentwatch-sh/self-hosted-runner/issues/13", target: "_blank", code: false },
+    { kind: "issue", text: "#13", href: "https://github.com/agentwatch-sh/self-hosted-runner/pull/13", target: "_blank", code: false },
+    { kind: "issue", text: "#433", href: "https://github.com/agentwatch-sh/agent-browser/pull/433", target: "_blank", code: false },
     { kind: "path", text: "README.md~2", href: "/board-file/selden/demo?path=README.md&line=2&col=", target: "_blank", code: false },
     { kind: "commit", text: "55e6b91", href: "https://github.com/agentwatch-sh/agentwatch/commit/55e6b91", target: "_blank", code: true },
     { kind: "bead", text: "other-1x2", href: `${basePath}/p/demo?bead=other-1x2`, target: null, code: false },
@@ -104,7 +119,7 @@ try {
   assert.ok(links.every((l) => !l.inPre), "nothing in a fenced code block is a link");
   assert.equal(await dialog.locator("pre a").count(), 0, "the fenced block stays plain");
   assert.ok(await dialog.locator("pre", { hasText: "agentwatch/daemon/no_dump.py:68 55e6b91 #654 other-1x2" }).isVisible());
-  for (const text of ["agentwatch/daemon/gone.py:3", "decade", "deadbeef", "x55e6b91"]) {
+  for (const text of ["agentwatch/daemon/gone.py:3", "decade", "deadbeef", "x55e6b91", "#2"]) {
     assert.equal(await dialog.locator("a", { hasText: text }).count(), 0, `${text} is not a link`);
   }
   assert.ok(asked.includes("agentwatch/daemon/gone.py"), "a missing path was asked about");
@@ -190,9 +205,11 @@ try {
   await dialog.locator('a[data-repo-ref="path"]', { hasText: "agentwatch/daemon/no_dump.py:68" }).waitFor();
   assert.equal(await dialog.locator('a[data-repo-ref="commit"]').count(), 2);
   assert.equal(flaky.context, 2, "an answered context is not asked again");
+  assert.equal(knownAsked.length, 5, "the list is asked once per page load (five loads), not per render");
   assert.ok(flaky.paths >= 1 && flaky.paths <= 3, `the paths were asked ${flaky.paths} times`);
   assert.deepEqual(errors, []);
-  console.log("PASS: repo references link at 390x844: paths, commits, issues, board items; code blocks and buttons stay plain;"
+  console.log("PASS: repo references link at 390x844: paths, commits, issues, pull requests, a repo of this box, board items;"
+    + " code blocks and buttons stay plain;"
     + " a failed check is not asked in a loop, a silent provider is asked no path, a failed context is asked again");
 } finally {
   await browser.close();

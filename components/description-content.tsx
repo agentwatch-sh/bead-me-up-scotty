@@ -6,7 +6,7 @@ import rehypeHighlight from "rehype-highlight";
 import { api } from "@/lib/api-client";
 import { useOptionalApp } from "@/components/app-context";
 import { withBasePath } from "@/lib/base-path";
-import { RefsSource, isSafeRefHref, remarkRepoRefs, sourceRefContext, type RefContext } from "@/lib/repo-refs";
+import { KnownReposSource, RefsSource, isSafeRefHref, remarkRepoRefs, sourceRefContext, type RefContext } from "@/lib/repo-refs";
 
 /**
  * Renders a bead description as GitHub-flavored markdown (headings, lists,
@@ -52,6 +52,18 @@ function sourceFor(url: string | null | undefined): RefsSource | null {
   return source;
 }
 
+// The repos of this box (app/api/known-repos): one list for the page's life,
+// asked only on a page whose project has a provider (only then do issue marks link).
+let knownSource: KnownReposSource | null = null;
+
+function knownFor(enabled: boolean): KnownReposSource | null {
+  if (!enabled || typeof window === "undefined") return null;
+  knownSource ??= new KnownReposSource(withBasePath("/api/known-repos"), {
+    fetcher: (u) => fetch(u, { credentials: "same-origin", headers: { Accept: "application/json" } }),
+  });
+  return knownSource;
+}
+
 const noSubscribe = () => () => {};
 const noVersion = () => 0;
 
@@ -83,8 +95,10 @@ export function DescriptionContent({
 
   const app = useOptionalApp();
   const source = sourceFor(app?.meta?.repoRefsUrl);
-  // Re-render when the provider answers.
+  const known = knownFor(Boolean(source));
+  // Re-render when the provider answers, and when the list of this box's repos comes.
   React.useSyncExternalStore(source?.subscribe ?? noSubscribe, source?.getVersion ?? noVersion, noVersion);
+  React.useSyncExternalStore(known?.subscribe ?? noSubscribe, known?.getVersion ?? noVersion, noVersion);
   const index = app?.index;
   const appProject = app?.projectId ?? projectId;
   const refs: RefContext = {
@@ -92,6 +106,7 @@ export function DescriptionContent({
     ...sourceRefContext(source),
     isBead: index ? (id) => index.has(id) : null,
     beadHref: (id) => withBasePath(`/p/${encodeURIComponent(appProject)}?bead=${encodeURIComponent(id)}`),
+    known: known?.index ?? null,
   };
   // Paths the source has no answer for, or a stale one: asked for after the
   // render. The source skips a path in flight or in its backoff after a failed
@@ -101,6 +116,8 @@ export function DescriptionContent({
   const unknown = new Set<string>();
   React.useEffect(() => {
     if (source) source.request(unknown);
+    // A list that failed is asked again here once its backoff has passed.
+    if (known) known.request();
   });
   const pushDetail = app?.pushDetail;
 
