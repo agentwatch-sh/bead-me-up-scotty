@@ -5,6 +5,8 @@ import { useApp } from "@/components/app-context";
 import { useAnswerOutbox } from "@/components/answer-outbox";
 import { keepsFailedCard } from "@/lib/answer-outbox";
 import { HumanAnswer } from "@/components/human-answer";
+import { SnoozePanel, SnoozeToggle, SnoozedList } from "@/components/human-snooze";
+import { isSnoozed } from "@/lib/human-snooze";
 import { Icon, typeIconName } from "@/components/icons";
 import { OriginBadge } from "@/components/board/bead-card";
 import { beadOrigin } from "@/lib/attribution";
@@ -46,6 +48,11 @@ export function NeedsYouView() {
     [beads, index],
   );
   const total = inbox.length + gates.length;
+  // Snoozed items wait for their time (bd defer --until), soonest first; they are not in the count.
+  const snoozed = React.useMemo(
+    () => beads.filter(isSnoozed).sort((a, b) => Date.parse(a.defer_until ?? "") - Date.parse(b.defer_until ?? "")),
+    [beads],
+  );
 
   return (
     <div className="flex h-full flex-col">
@@ -74,6 +81,7 @@ export function NeedsYouView() {
             ))}
           </div>
         )}
+        <SnoozedList items={snoozed} />
       </div>
     </div>
   );
@@ -200,6 +208,7 @@ function NeedsYouCard({ bead }: { bead: Bead }) {
   const { humanAllowlist, openDetail, selectedBeadId, selectBead } = useApp();
   const zone = useViewerZone();
   const o = beadOrigin(bead, humanAllowlist);
+  const [snoozing, setSnoozing] = React.useState(false);
 
   return (
     <div
@@ -236,7 +245,9 @@ function NeedsYouCard({ bead }: { bead: Bead }) {
       </button>
       <CardDescription bead={bead} />
       <ReviewLinks bead={bead} />
-      <HumanAnswer bead={bead} />
+      <HumanAnswer bead={bead}
+        actions={<SnoozeToggle bead={bead} open={snoozing} onToggle={() => setSnoozing((open) => !open)} />} />
+      {snoozing && <SnoozePanel bead={bead} onClose={() => setSnoozing(false)} />}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type { HumanBody } from "@/lib/human-validate";
+import type { SnoozeBody } from "@/lib/human-snooze";
 import { renderChoice, renderGroup, type QuestionAnswer, type HumanChoice } from "@/lib/human-choices";
 import { basePath } from "./base-path";
 import type { Bead, CreateInput, UpdateInput, DepType } from "./schema";
@@ -261,6 +262,12 @@ export const api = {
         method: "POST",
         body: JSON.stringify(body),
         signal,
+      }),
+    // Snooze, or Bring back now (lib/human-snooze.ts). The answer is the item, or `{id}` when only its read failed.
+    snooze: (projectId: string, id: string, body: SnoozeBody) =>
+      request<Partial<Bead> & { id: string }>(`${base(projectId)}/beads/${enc(id)}/human`, {
+        method: "POST",
+        body: JSON.stringify(body),
       }),
   },
 

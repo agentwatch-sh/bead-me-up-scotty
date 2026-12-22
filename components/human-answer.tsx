@@ -10,10 +10,13 @@ import { parseQuestions, parseChoices, renderChoice, isMultiSelect, renderSelect
 import type { HumanBody } from "@/lib/human-validate";
 import type { Bead } from "@/lib/schema";
 
-/** Shared answer controls for the inbox and item detail. */
-export function HumanAnswer({ bead, route, disabled }: { bead: Bead; route?: AnswerRoute; disabled?: boolean }) {
+/**
+ * Shared answer controls for the inbox and item detail. `actions` go first in
+ * the row of answer buttons (the Needs You card's Snooze).
+ */
+export function HumanAnswer({ bead, route, disabled, actions }: { bead: Bead; route?: AnswerRoute; disabled?: boolean; actions?: React.ReactNode }) {
   const questions = parseQuestions(bead.metadata?.["scotty.choices"]);
-  return questions ? <HumanQuestionnaire key={bead.id} bead={bead} initialQuestions={questions} route={route} disabled={disabled} /> : <SingleHumanAnswer key={bead.id} bead={bead} route={route} disabled={disabled} />;
+  return questions ? <HumanQuestionnaire key={bead.id} bead={bead} initialQuestions={questions} route={route} disabled={disabled} actions={actions} /> : <SingleHumanAnswer key={bead.id} bead={bead} route={route} disabled={disabled} actions={actions} />;
 }
 
 /** What the form held when it sent; a failed write brings it back. */
@@ -21,7 +24,7 @@ type SingleDraft = { text: string; selected: HumanChoice[] };
 const isSingleDraft = (draft: unknown): draft is SingleDraft =>
   !!draft && typeof draft === "object" && typeof (draft as SingleDraft).text === "string" && Array.isArray((draft as SingleDraft).selected);
 
-function SingleHumanAnswer({ bead, route, disabled: held }: { bead: Bead; route?: AnswerRoute; disabled?: boolean }) {
+function SingleHumanAnswer({ bead, route, disabled: held, actions }: { bead: Bead; route?: AnswerRoute; disabled?: boolean; actions?: React.ReactNode }) {
   const { readOnly, projectId } = useApp();
   const outbox = useAnswerOutbox();
   const entry = outbox.entry(bead.id);
@@ -100,6 +103,8 @@ function SingleHumanAnswer({ bead, route, disabled: held }: { bead: Bead; route?
       {multiSelect && note && selected.length > 0 && <p className="mb-2 text-[12px] text-[var(--text-3)]">Respond sends the selected options with your comment.</p>}
       {recommended && <p className="mb-2 text-[12px] text-[var(--text-3)]">Dismiss uses: {recommended.label}.{note ? " Your comment goes with it." : ""}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
+        {actions}
+        {actions && <span className="flex-1" />}
         <button type="button" disabled={disabled || !text.trim()} onClick={() => sendDecline(text.trim())}
           className="h-8 rounded-lg border border-border bg-[var(--surface-2)] px-3 text-[12.5px] font-[550] text-[var(--text-2)] hover:bg-[var(--surface-3)] disabled:opacity-50">Decline question</button>
         {showDismiss && <button type="button" disabled={disabled} onClick={sendDismiss}

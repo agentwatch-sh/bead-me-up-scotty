@@ -18,7 +18,7 @@ const draftsFor = (questions: HumanQuestion[]) => (value: unknown): value is Dra
     return !!draft && Array.isArray(draft.selected) && typeof draft.text === "string" && typeof draft.declined === "boolean";
   });
 
-export function HumanQuestionnaire({ bead, initialQuestions, route, disabled: held }: { bead: Bead; initialQuestions: HumanQuestion[]; route?: AnswerRoute; disabled?: boolean }) {
+export function HumanQuestionnaire({ bead, initialQuestions, route, disabled: held, actions }: { bead: Bead; initialQuestions: HumanQuestion[]; route?: AnswerRoute; disabled?: boolean; actions?: React.ReactNode }) {
   const { readOnly, projectId } = useApp();
   const outbox = useAnswerOutbox();
   const entry = outbox.entry(bead.id);
@@ -116,7 +116,9 @@ export function HumanQuestionnaire({ bead, initialQuestions, route, disabled: he
       {error && <p role="alert" className="mt-2 text-[12px] text-red-500">{error}</p>}
       <ClosedMeanwhile bead={bead} failed={failed} route={route} />
       <p className="my-2 text-[12px] text-[var(--text-3)]">Dismiss uses the recommended choice for every question, with any comment you wrote.</p>
-      <div className="flex flex-wrap justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {actions}
+        {actions && <span className="flex-1" />}
         <button type="button" disabled={disabled} onClick={() => send("dismiss", recommendations)}
           className="h-8 rounded-lg border border-border px-3 text-[12px] disabled:opacity-50">Dismiss</button>
         <button type="button" disabled={disabled || !complete} onClick={() => send("respond", answers as QuestionAnswer[])}
