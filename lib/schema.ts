@@ -120,6 +120,8 @@ export const beadSchema = z
     started_at: z.string().optional().nullable(),
     closed_at: z.string().optional().nullable(),
     close_reason: z.string().optional().nullable(),
+    /** `bd defer --until`: when a deferred item comes back (a snooze); none for an indefinite defer. */
+    defer_until: z.string().optional().nullable(),
     labels: z.array(z.string()).optional().default([]),
     dependencies: z.array(dependencySchema).optional().default([]),
     comments: z.array(commentSchema).optional().default([]),

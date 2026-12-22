@@ -39,6 +39,10 @@ export interface SlotSteps {
   close(id: string, actor: string, reason?: string, opts?: { force?: boolean }): Promise<void>;
   removeLabel(id: string, label: string, actor: string): Promise<void>;
   setMetadata(id: string, values: Record<string, string | number | null>, actor: string): Promise<void>;
+  /** `bd defer ID --until UNTIL`: a snooze until a UTC time (lib/human-snooze-act.ts). */
+  defer(id: string, until: string, actor: string): Promise<void>;
+  /** `bd undefer ID`: Bring back now. */
+  undefer(id: string, actor: string): Promise<void>;
 }
 
 export interface BeadsStore {

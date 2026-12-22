@@ -244,6 +244,13 @@ export function createBdStore(repoPath: string): BeadsStore {
       }
       if (args.length > 2) await runBdRaw(args, rw(actor));
     },
+    async defer(id, until, actor) {
+      // `until` is the contract's UTC form (lib/human-snooze.ts), never a flag.
+      await runBdRaw(["defer", id, "--until", until], rw(actor));
+    },
+    async undefer(id, actor) {
+      await runBdRaw(["undefer", id], rw(actor));
+    },
   };
 
   return {

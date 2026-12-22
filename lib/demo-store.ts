@@ -31,6 +31,8 @@ export const demoStore: BeadsStore = {
       close: async (id, actor, reason) => { await demoStore.setStatus(id, "closed", actor, reason); },
       removeLabel: async (id, label, actor) => { await demoStore.removeLabel(id, label, actor); },
       setMetadata: async (id, values, actor) => { await demoStore.setMetadata(id, values, actor); },
+      defer: async (id, until) => { Object.assign(find(id), { status: "deferred", defer_until: until, updated_at: nowIso() }); },
+      undefer: async (id) => { Object.assign(find(id), { status: "open", defer_until: null, updated_at: nowIso() }); },
     });
   },
   async list() {
