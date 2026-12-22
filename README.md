@@ -741,15 +741,15 @@ Run `node scripts/test-questionnaire-api-ui.mjs` against the isolated server and
 ### Snooze a Needs You item
 
 When you are blocked and cannot act on an item yet, press Snooze on its Needs You card.
-Choose 4 hours, 1 day, 3 days, 1 week, or a date and time (read in the zone the board shows times in, sent as UTC).
+Choose 4 hours, 1 day, 3 days, 1 week, or a date and time (read in the zone the board shows times in, sent as UTC; a time that a clock change skips is refused, and a time it repeats takes its first occurrence).
 An optional note says why you are blocked (at most 500 characters).
 The item leaves Needs You and its count. A collapsed "Snoozed (N)" list at the end of Needs You shows each snoozed item with its return time, its note and Bring back now.
 An item deferred with no time is not a snooze and shows in neither list.
 
 The page posts to the human route, which writes the comment as the person and then runs bd:
 
-- Snooze: `{"action":"snooze","until":"YYYY-MM-DDTHH:MM:SSZ","note":"..."}`, no other key. The time is 10 minutes to 90 days after the server's now; the note holds 0 to 500 characters (code points) and has no space at its start or end. Only an item in Needs You (label `human`, not closed, not deferred) can be snoozed. The route writes the comment, then runs `bd defer ID --until UNTIL`; the `human` label stays.
-- Bring back now: `{"action":"unsnooze"}`, no other key. Only a deferred item with the label `human`. The route writes the comment, then runs `bd undefer ID`.
+- Snooze: `{"action":"snooze","until":"YYYY-MM-DDTHH:MM:SSZ","note":"..."}`, no other key. The time is 10 minutes to 90 days after the server's now; the note holds 0 to 500 characters (code points) and has no space at its start or end (space as Python's `str.isspace()` counts it: agentwatch's own rule is `note == note.strip()`). Only an item in Needs You (label `human`, not closed, not deferred) can be snoozed. The route writes the comment, then runs `bd defer --until UNTIL -- ID`; the `human` label stays.
+- Bring back now: `{"action":"unsnooze"}`, no other key. Only a deferred item with the label `human`. The route writes the comment, then runs `bd undefer -- ID`.
 - A bad body answers 400, an item in the wrong state 409, each with a plain line, and nothing is written. A failed bd write answers 500 and says what is saved.
 
 The comments are canonical, so a host (agentwatch) can render the same bytes from the request and bind its record of the act. The fence holds compact JSON (`JSON.stringify`, the same bytes as Python's `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`):
@@ -764,7 +764,7 @@ The person is blocked and cannot do this until 2026-12-23T15:04:05Z: <note>
 
 With no note the first line is `The person is blocked and cannot do this until <until>.` and the fence holds `"note":""`.
 Bring back now writes `The person brought this back.`, a blank line, and a `board-unsnooze` fence holding `{"version":1}`.
-The return at the time is the host's work (agentwatch runs `bd undefer` at the time); Scotty does not run it.
+Scotty does not bring an item back at its time. agentwatch runs `bd undefer` at the time, and bd 1.3.1 also sets a dated defer back to open by itself on its next ready-front read (for example `bd ready`), with no comment.
 
 Run `node scripts/test-human-snooze.mjs` for the pure checks (the comment bytes, also against Python's when `python3` is here; the body's refusals; the list's rule; the zone of the date and time; the bd calls, with a fake bd).
 Run `node scripts/test-human-snooze-api-ui.mjs` against the isolated server and disposable board for the API and browser checks.

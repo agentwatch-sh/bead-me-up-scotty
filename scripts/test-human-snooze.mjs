@@ -39,7 +39,7 @@ fakeExecFile[util.promisify.custom] = async (bin, args, opts) => {
   switch (call[0]) {
     case "show": return { stdout: JSON.stringify({ data: item ? [{ ...item }] : [] }), stderr: "" };
     case "comment": item = { ...item, comments: [...item.comments, { author: opts.env.BEADS_ACTOR, text: call[3] }] }; break;
-    case "defer": item = { ...item, status: "deferred", defer_until: call[3] }; break;
+    case "defer": item = { ...item, status: "deferred", defer_until: call[call.indexOf("--until") + 1] }; break;
     case "undefer": item = { ...item, status: "open", defer_until: null }; break;
   }
   return { stdout: "", stderr: "" };
@@ -49,7 +49,7 @@ const cache = new Map();
 const snooze = load("human-snooze", stubs, cache);
 const { createBdStore } = load("bd", stubs, cache);
 const { snoozeHuman } = load("human-snooze-act", stubs, cache);
-const { renderSnooze, renderUnsnooze, parseSnooze, checkSnoozeBody, isSnoozeAction, isSnoozed, snoozeNote, presetUntil, wallToUtc, wallValue, isUtcSecond, SNOOZE_PRESETS } = snooze;
+const { renderSnooze, renderUnsnooze, parseSnooze, checkSnoozeBody, isSnoozeAction, isSnoozed, snoozeNote, presetUntil, wallToUtc, wallValue, isUtcSecond, validSnoozeNote, trimSnoozeNote, toUtcSecond, SNOOZE_PRESETS } = snooze;
 
 // ---- 1. The canonical comments, byte for byte ----
 const UNTIL = "2026-12-23T15:04:05Z";
@@ -85,6 +85,18 @@ if (python) {
   notes.forEach((note, i) => assert.equal(renderSnooze(UNTIL, note).split("\n```board-snooze\n")[1], `${out[i]}\n\`\`\``, `python bytes for ${JSON.stringify(note)}`));
   const unsnooze = execFileSync("python3", ["-I", "-c", "import json;print(json.dumps({'version':1}, ensure_ascii=False, separators=(',', ':')), end='')"], { encoding: "utf8" });
   assert.equal(renderUnsnooze().split("\n```board-unsnooze\n")[1], `${unsnooze}\n\`\`\``);
+  // Trimmed means Python's strip() (agentwatch's snooze_note_ok), not JavaScript's trim():
+  // every space character of either language, at the start, at the end and inside.
+  const spaces = [];
+  for (let c = 0; c <= 0x3000; c++) if (String.fromCodePoint(c).trim() === "") spaces.push(c);
+  spaces.push(0x1c, 0x1d, 0x1e, 0x1f, 0x85, 0xfeff, 0x180e, 0x200b);
+  const probes = spaces.flatMap((c) => { const ch = String.fromCodePoint(c); return [`${ch}x`, `x${ch}`, `x${ch}x`, ch]; });
+  const rule = "import json,sys\nfor n in json.load(sys.stdin):\n    sys.stdout.write(('1' if n == n.strip() else '0') + json.dumps(n.strip(), ensure_ascii=False) + '\\n')";
+  const py = execFileSync("python3", ["-I", "-c", rule], { input: JSON.stringify(probes), encoding: "utf8" }).split("\n").slice(0, -1);
+  probes.forEach((note, i) => {
+    assert.equal(validSnoozeNote(note), py[i][0] === "1", `taken as Python takes ${JSON.stringify(note)}`);
+    assert.equal(JSON.stringify(trimSnoozeNote(note)), py[i].slice(1), `trimmed as Python trims ${JSON.stringify(note)}`);
+  });
 }
 // parseSnooze reads a canonical comment back, and nothing else.
 assert.deepEqual({ ...parseSnooze(renderSnooze(UNTIL, WORLD)) }, { until: UNTIL, note: WORLD });
@@ -111,10 +123,11 @@ for (const until of ["2026-12-23T15:04:05.000Z", "2026-12-23T15:04:05+00:00", "2
 assert.equal(isUtcSecond("2028-02-29T10:00:00Z"), true, "a leap day");
 assert.equal(isUtcSecond("2027-02-29T10:00:00Z"), false);
 assert.equal(check(body(UNTIL, "x".repeat(500))), "ok");
+assert.equal(check(body(UNTIL, "\ufeffx\ufeff")), "ok", "U+FEFF is no space to Python's strip(), as agentwatch takes it");
 assert.equal(check(body(UNTIL, "🚀".repeat(500))), "ok", "500 characters are 500 code points, not UTF-16 units");
 assert.equal(check(body(UNTIL, "x".repeat(501))), "400 invalid_note");
 assert.equal(check(body(UNTIL, "🚀".repeat(501))), "400 invalid_note");
-for (const note of [" padded", "padded ", "line\n", "\tx", "\uD800", "a\uDC00b", 5, null]) {
+for (const note of [" padded", "padded ", "line\n", "\tx", "\u001cx", "x\u0085", "\uD800", "a\uDC00b", 5, null]) {
   assert.equal(check(body(UNTIL, note)), "400 invalid_note", `note ${JSON.stringify(note)}`);
 }
 assert.equal(check({ action: "snooze", until: UNTIL }), "400 invalid_snooze", "no note key");
@@ -140,16 +153,45 @@ assert.equal(snoozeNote(bead({ status: "deferred", defer_until: UNTIL, comments:
 assert.equal(snoozeNote(bead({ status: "deferred", defer_until: UNTIL, comments: [older, latest, { author: "agent", text: "Thanks." }] }), ME), WORLD);
 assert.equal(snoozeNote(bead({ status: "deferred", defer_until: UNTIL, comments: [latest, { author: "agent", text: renderSnooze(UNTIL, "Fake.") }] }), ME), WORLD, "only the person's comment");
 assert.equal(snoozeNote(bead({ status: "deferred", defer_until: "2026-12-30T10:00:00Z", comments: [older, latest] }), ME), "", "another time: no note");
+assert.equal(snoozeNote(bead({ status: "deferred", defer_until: "2026-12-23T15:04:05.000Z", comments: [latest] }), ME), WORLD, "the same moment in another form");
+assert.equal(snoozeNote(bead({ status: "deferred", defer_until: UNTIL, comments: [latest] }), undefined), "", "no person known yet: no note");
 assert.equal(presetUntil(SNOOZE_PRESETS[0].ms, Date.parse("2026-12-22T12:00:00.789Z")), "2026-12-22T16:00:00Z");
 assert.deepEqual([...SNOOZE_PRESETS.map((p) => p.label)], ["4 hours", "1 day", "3 days", "1 week"]);
 assert.deepEqual([...SNOOZE_PRESETS.map((p) => presetUntil(p.ms, NOW))], ["2026-12-22T16:00:00Z", "2026-12-23T12:00:00Z", "2026-12-25T12:00:00Z", "2026-12-29T12:00:00Z"]);
 const zone = (z) => ({ zone: z, fallback: null, labels: [] });
+const DAY_MS = 24 * 60 * 60 * 1000;
 assert.equal(wallToUtc("2026-12-25T09:00", zone("America/Argentina/Buenos_Aires")), "2026-12-25T12:00:00Z");
 assert.equal(wallToUtc("2026-07-04T09:00", zone("America/New_York")), "2026-07-04T13:00:00Z", "EDT");
 assert.equal(wallToUtc("2026-12-04T09:00", zone("America/New_York")), "2026-12-04T14:00:00Z", "EST");
 assert.equal(wallToUtc("2026-03-08T12:00", zone("America/New_York")), "2026-03-08T16:00:00Z", "the day DST starts");
 assert.equal(wallToUtc("2026-12-25T09:00", zone("Asia/Kathmandu")), "2026-12-25T03:15:00Z");
 assert.equal(wallToUtc("2027-02-30T09:00", zone("UTC")), null);
+// A wall time that a clock change skips is no time: null, never an hour off. A repeated one: its first occurrence.
+assert.equal(wallToUtc("2026-03-08T02:30", zone("America/New_York")), null, "New York skips 02:00-03:00");
+assert.equal(wallToUtc("2026-03-29T02:30", zone("Europe/Berlin")), null, "Berlin skips 02:00-03:00");
+assert.equal(wallToUtc("2026-10-04T02:15", zone("Australia/Lord_Howe")), null, "Lord Howe skips 02:00-02:30");
+assert.equal(wallToUtc("2026-11-01T01:30", zone("America/New_York")), "2026-11-01T05:30:00Z", "01:30 EDT, the first one");
+assert.equal(wallToUtc("2026-10-25T02:30", zone("Europe/Berlin")), "2026-10-25T00:30:00Z", "02:30 CEST, the first one");
+assert.equal(wallToUtc("2026-04-05T02:30", zone("Australia/Sydney")), "2026-04-04T15:30:00Z", "02:30 AEDT, the first one");
+// Every 15 minutes around each clock change of 2026 (and one ordinary day), in zones with clock
+// changes and odd offsets: each wall time that exists gives its first moment.
+const { zoneOffsetSeconds } = load("viewer-zone", stubs, cache);
+for (const z of ["America/New_York", "Australia/Lord_Howe", "America/St_Johns", "Pacific/Chatham", "Asia/Kathmandu"]) {
+  const info = zone(z);
+  const windows = [Date.UTC(2026, 5, 1)];
+  for (let d = Date.UTC(2026, 0, 1); d < Date.UTC(2027, 0, 1); d += DAY_MS) {
+    if (zoneOffsetSeconds(new Date(d), z) !== zoneOffsetSeconds(new Date(d + DAY_MS), z)) windows.push(d);
+  }
+  assert.equal(windows.length, z === "Asia/Kathmandu" ? 1 : 3, `${z}: its clock changes of 2026`);
+  const seen = new Map();
+  for (const start of windows) {
+    for (let t = start - DAY_MS; t < start + 2 * DAY_MS; t += 15 * 60 * 1000) {
+      const wall = wallValue(t, info);
+      if (!seen.has(wall) || seen.get(wall) > t) seen.set(wall, t);
+    }
+  }
+  for (const [wall, first] of seen) assert.equal(wallToUtc(wall, info), toUtcSecond(new Date(first)), `${z} ${wall}`);
+}
 assert.equal(wallToUtc("tomorrow", zone("UTC")), null);
 assert.equal(wallValue("2026-12-25T12:00:00Z", zone("America/Argentina/Buenos_Aires")), "2026-12-25T09:00");
 console.log("PASS snoozed list: deferred with a time and the human label; the person's note; presets; the zone of the field");
@@ -167,7 +209,7 @@ let result = await act({ action: "snooze", until: UNTIL, note: NOTE });
 assert.equal(result.ok, true);
 assert.equal(result.bead.status, "deferred");
 assert.equal(result.bead.defer_until, UNTIL);
-assert.deepEqual(calls(), [["show", "q-1", "--json"], ["comment", "q-1", "--", renderSnooze(UNTIL, NOTE)], ["defer", "q-1", "--until", UNTIL], ["show", "q-1", "--json"]]);
+assert.deepEqual(calls(), [["show", "q-1", "--json"], ["comment", "q-1", "--", renderSnooze(UNTIL, NOTE)], ["defer", "--until", UNTIL, "--", "q-1"], ["show", "q-1", "--json"]]);
 assert.deepEqual(log.filter((l) => l.call[0] !== "show").map((l) => l.actor), [ME, ME], "the comment and the defer are the person's");
 assert.deepEqual(item.labels, ["human", "question"], "the human label stays");
 assert.equal(item.comments.at(-1).text, renderSnooze(UNTIL, NOTE));
@@ -176,7 +218,7 @@ reset({ status: "deferred", defer_until: UNTIL });
 result = await act({ action: "unsnooze" });
 assert.equal(result.ok, true);
 assert.equal(result.bead.status, "open");
-assert.deepEqual(calls(), [["show", "q-1", "--json"], ["comment", "q-1", "--", renderUnsnooze()], ["undefer", "q-1"], ["show", "q-1", "--json"]]);
+assert.deepEqual(calls(), [["show", "q-1", "--json"], ["comment", "q-1", "--", renderUnsnooze()], ["undefer", "--", "q-1"], ["show", "q-1", "--json"]]);
 assert.deepEqual(log.filter((l) => l.call[0] !== "show").map((l) => l.actor), [ME, ME]);
 
 // The item's state: 409 with a plain line, and no write.
@@ -196,6 +238,14 @@ for (const [fields, b, code] of [
   assert.equal(result.code, code, `${b.action} on ${JSON.stringify(fields)}`);
   assert.match(result.error, /^[A-Z][^\n]*\.$/, "a plain line");
   assert.deepEqual(calls(), [["show", "q-1", "--json"]], "no write");
+}
+
+// An id that starts with "-" would be a flag to bd: no bd call runs at all.
+for (const b of [{ action: "snooze", until: UNTIL, note: "" }, { action: "unsnooze" }]) {
+  reset({ status: "deferred", defer_until: UNTIL });
+  result = await snoozeHuman(store, "--db=/elsewhere", b, { actor: ME, log: (line) => lines.push(line) });
+  assert.deepEqual([result.ok, result.status], [false, 409]);
+  assert.deepEqual(calls(), [], `${b.action}: no bd call for a flag-like id`);
 }
 
 // A failed bd write answers 500 and says what is saved; never a success for a half-done act.

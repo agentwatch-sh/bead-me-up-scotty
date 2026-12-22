@@ -10,7 +10,7 @@ import { useViewerZone } from "@/hooks/use-viewer-zone";
 import { ApiError, api, type BeadsResponse } from "@/lib/api-client";
 import {
   SNOOZE_MAX_MS, SNOOZE_MIN_MS, SNOOZE_NOTE_MAX, SNOOZE_PRESETS,
-  presetUntil, renderSnooze, renderUnsnooze, snoozeNote, wallToUtc, wallValue, type SnoozeBody,
+  presetUntil, renderSnooze, renderUnsnooze, snoozeNote, trimSnoozeNote, wallToUtc, wallValue, type SnoozeBody,
 } from "@/lib/human-snooze";
 import { formatDateTime, zoneLetters } from "@/lib/viewer-zone";
 import type { Bead } from "@/lib/schema";
@@ -85,7 +85,8 @@ export function SnoozePanel({ bead, onClose }: { bead: Bead; onClose: () => void
   const [picking, setPicking] = React.useState(false);
   const [wall, setWall] = React.useState("");
   const [now, setNow] = React.useState(() => Date.now());
-  const trimmed = note.trim();
+  // Trimmed as agentwatch's record takes it (Python's strip()), so the route takes it too.
+  const trimmed = trimSnoozeNote(note);
   const length = Array.from(trimmed).length;
   const tooLong = length > SNOOZE_NOTE_MAX;
   const disabled = readOnly || sending || outbox.entry(bead.id)?.state === "sending";
@@ -144,7 +145,8 @@ export function SnoozePanel({ bead, onClose }: { bead: Bead; onClose: () => void
             className="flex h-8 items-center gap-[6px] rounded-lg bg-[var(--brand)] px-3 text-[12.5px] font-[550] text-white disabled:opacity-50">
             <Icon name="clock" size={14} /> Snooze until then
           </button>
-          {wall && !pickedOk && <p className="w-full text-[12px] text-[var(--text-3)]">Choose a time 10 minutes to 90 days from now.</p>}
+          {wall && picked === null && <p className="w-full text-[12px] text-[var(--text-3)]">This time does not exist in your zone: the clocks change then. Choose another time.</p>}
+          {picked !== null && !pickedOk && <p className="w-full text-[12px] text-[var(--text-3)]">Choose a time 10 minutes to 90 days from now.</p>}
         </div>
       )}
       {sending && <p className="mt-2 text-[12px] text-[var(--text-3)]">Snoozing…</p>}

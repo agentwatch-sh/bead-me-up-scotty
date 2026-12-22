@@ -30,6 +30,12 @@ const failed = (status: number, error: string, code: string): HumanAnswerResult 
  */
 export async function snoozeHuman(store: BeadsStore, id: string, body: SnoozeBody, opts: SnoozeOptions): Promise<HumanAnswerResult> {
   const log = opts.log ?? ((line: string) => console.error(line));
+  // bd writes no id that starts with "-": such an id is a flag to bd's read, so no bd call runs.
+  if (id.startsWith("-")) {
+    return body.action === "snooze"
+      ? failed(409, "This item is not in Needs You, so it cannot be snoozed.", "not_snoozable")
+      : failed(409, "This item is not snoozed, so it cannot be brought back.", "not_snoozed");
+  }
   return store.inOneSlot(async (s) => {
     const item = await s.get(id);
     if (body.action === "snooze") {

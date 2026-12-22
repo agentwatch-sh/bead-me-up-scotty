@@ -36,6 +36,21 @@ export const SNOOZE_PRESETS = [
 
 const UTC_SECOND_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+/**
+ * The space that "trimmed" means: exactly the characters of Python's
+ * str.isspace(), as agentwatch checks `note == note.strip()`. JavaScript's
+ * trim() differs (it takes U+FEFF, and leaves U+001C-U+001F and U+0085), so a
+ * note that one side takes and the other refuses would write a comment that
+ * agentwatch's record cannot bind.
+ */
+const SPACE = "[\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]";
+const LEADING_SPACE_RE = new RegExp(`^${SPACE}+`);
+const TRAILING_SPACE_RE = new RegExp(`${SPACE}+$`);
+
+/** A note without its space at the start and the end, as Python's strip() takes it (the page sends this). */
+export function trimSnoozeNote(value: string): string {
+  return value.replace(LEADING_SPACE_RE, "").replace(TRAILING_SPACE_RE, "");
+}
 
 /** A moment as the contract writes it: UTC, whole seconds, a literal Z. */
 export function toUtcSecond(date: Date): string {
@@ -51,11 +66,12 @@ export function isUtcSecond(value: unknown): value is string {
 
 /**
  * A snooze's note: 0 to SNOOZE_NOTE_MAX code points, as the page sends it
- * (trimmed: no space at its start or end), and well-formed text (a lone
- * surrogate has no UTF-8 bytes, so the two sides could not render the same comment).
+ * (trimmed: no space at its start or end, as trimSnoozeNote takes it), and
+ * well-formed text (a lone surrogate has no UTF-8 bytes, so the two sides could
+ * not render the same comment). The same rule as agentwatch's snooze_note_ok.
  */
 export function validSnoozeNote(value: unknown): value is string {
-  return typeof value === "string" && value === value.trim() && Array.from(value).length <= SNOOZE_NOTE_MAX
+  return typeof value === "string" && value === trimSnoozeNote(value) && Array.from(value).length <= SNOOZE_NOTE_MAX
     && !LONE_SURROGATE_RE.test(value);
 }
 
@@ -141,15 +157,20 @@ export function isSnoozed(item: Bead): boolean {
 
 /**
  * The note of the item's snooze: the latest canonical snooze comment by the
- * person (`actor`) whose time is the item's defer-until. "" when it has none.
+ * person (`actor`) whose time is the item's defer-until (compared as moments).
+ * "" when it has none, or while the board's person is not known yet. bd's
+ * comment author is its actor, so this shows what was written as the person;
+ * agentwatch's record, not this text, binds the act.
  */
 export function snoozeNote(item: Bead, actor: string | undefined): string {
+  if (!actor) return "";
+  const until = toDate(item.defer_until);
   const comments: Comment[] = item.comments ?? [];
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i];
-    if (actor !== undefined && c.author !== actor) continue;
+    if (c.author !== actor) continue;
     const parsed = parseSnooze(c.text);
-    if (parsed) return parsed.until === item.defer_until ? parsed.note : "";
+    if (parsed) return until !== null && Date.parse(parsed.until) === until.getTime() ? parsed.note : "";
   }
   return "";
 }
@@ -170,7 +191,10 @@ export function wallValue(value: unknown, info: ViewerZone): string {
 /**
  * A date-time field's value, read as a wall clock in the shown zone (the zone
  * the board shows its times in), as the contract's UTC form. null for a value
- * that is no date and time.
+ * that is no date and time, and for a wall time that the zone skips (the hour
+ * that a clock change jumps over): the page then asks for another time, never
+ * a time the person did not choose. A wall time that a clock change repeats
+ * takes its first occurrence.
  */
 export function wallToUtc(wall: string, info: ViewerZone): string | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(wall);
@@ -181,9 +205,14 @@ export function wallToUtc(wall: string, info: ViewerZone): string | null {
   if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day
     || check.getUTCHours() !== hour || check.getUTCMinutes() !== minute) return null;
   const zone = shownZone(info);
-  // The zone's offset at the guess, then at the result (a change of offset between them, as at DST).
-  let time = asUtc - zoneOffsetSeconds(new Date(asUtc), zone) * 1000;
-  const again = asUtc - zoneOffsetSeconds(new Date(time), zone) * 1000;
-  if (again !== time) time = again;
-  return toUtcSecond(new Date(time));
+  // The zone's offsets a day before and a day after: a clock change between them
+  // gives two candidates. Each candidate counts only when the zone's wall clock
+  // at it is the wall time asked for; the earliest one wins.
+  const day1 = 24 * 60 * 60 * 1000;
+  const offsets = new Set([zoneOffsetSeconds(new Date(asUtc - day1), zone), zoneOffsetSeconds(new Date(asUtc + day1), zone)]);
+  const times = [...offsets]
+    .map((offset) => asUtc - offset * 1000)
+    .filter((time) => zoneOffsetSeconds(new Date(time), zone) * 1000 === asUtc - time)
+    .sort((a, b) => a - b);
+  return times.length ? toUtcSecond(new Date(times[0])) : null;
 }
